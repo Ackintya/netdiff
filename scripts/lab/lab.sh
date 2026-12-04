@@ -185,18 +185,20 @@ lab_restore() {
   ip -n "$CLIENT_NS" neigh flush dev veth-client 2>/dev/null || true
   ip netns exec "$CLIENT_NS" ping -c 1 -W 1 "$SERVER_IP" >/dev/null 2>&1 || true
 
-  # Ensure server process is alive
-  if [ -f "$PID_SERVER" ] && ! kill -0 "$(cat "$PID_SERVER")" 2>/dev/null; then
+  # Ensure server process is alive (PID_SERVER may also have been removed by port-closed)
+  if [ ! -f "$PID_SERVER" ] || ! kill -0 "$(cat "$PID_SERVER" 2>/dev/null)" 2>/dev/null; then
     echo "Restarting mock HTTP server..."
     ip netns exec "$SERVER_NS" python3 -m http.server "$TARGET_PORT" --bind "$SERVER_IP" --directory "$WWW_DIR" > "$LAB_DIR/http.log" 2>&1 &
     echo $! > "$PID_SERVER"
+    sleep 0.5
   fi
 
   # Ensure DNS process is alive
-  if [ -f "$PID_DNS" ] && ! kill -0 "$(cat "$PID_DNS")" 2>/dev/null; then
+  if [ -f "$SCRIPT_DIR/mock_dns.py" ] && { [ ! -f "$PID_DNS" ] || ! kill -0 "$(cat "$PID_DNS" 2>/dev/null)" 2>/dev/null; }; then
     echo "Restarting mock DNS server..."
     ip netns exec "$SERVER_NS" python3 "$SCRIPT_DIR/mock_dns.py" "$SERVER_IP" 53 > "$LAB_DIR/dns.log" 2>&1 &
     echo $! > "$PID_DNS"
+    sleep 0.2
   fi
 
   echo "Laboratory restored."
