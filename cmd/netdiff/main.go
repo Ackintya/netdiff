@@ -19,6 +19,7 @@ import (
 	"netdiff/internal/remote"
 	"netdiff/internal/report"
 	"netdiff/internal/snapshot"
+	"netdiff/internal/spec"
 	"netdiff/internal/target"
 	"netdiff/internal/ui"
 	"netdiff/internal/watch"
@@ -47,7 +48,8 @@ Commands:
   fix <good> <bad>        Guarded automated remediation with canary probe & rollback protection
   fix <target>            Guarded automated remediation for target using baseline snapshot
   watch <target>          Proactive baseline drift monitor auditing network state continuously
-  report <good> <bad>     Generate incident report in markdown or standalone interactive HTML
+  test [spec.yaml]        Execute declarative network assertions for CI/CD gates
+  report <good> <bad>     Generate incident report in markdown, interactive HTML, or vector SVG
   ui <good> <bad>         Launch interactive web dashboard visualizing the dual dependency DAGs
   probe <name> [param]    Execute a bounded validation probe from the catalog
   auth [key]              Configure Gemini API key for AI reasoning and diagnosis
@@ -68,6 +70,7 @@ Flags for 'check':
 
 Flags for 'capture':
   -o, --output <file>     Path to output .ndiff snapshot file (default: prints summary)
+  -j, --json              Output raw .ndiff JSON snapshot directly to stdout
   --remote <host>         Capture network state remotely via SSH (e.g. user@staging)
 
 Flags for 'compare':
@@ -86,12 +89,15 @@ Flags for 'graph':
   --no-ai                 Disable Gemini AI reasoning
 
 Flags for 'explain':
+  --remote <host>         Capture second snapshot remotely via SSH
+  -b, --baseline <file>   Use custom baseline snapshot (when used with --remote)
   --ai                    Force Gemini AI reasoning synthesis layer
   --no-ai                 Disable Gemini AI reasoning and use local deterministic engine
   --validate              Immediately execute recommended validation probe against target
 
 Flags for 'ask':
   -b, --baseline <file>   Use custom baseline .ndiff snapshot (when target is used)
+  --remote <host>         Capture failing snapshot remotely via SSH
   -j, --json              Output answer as JSON
 
 Flags for 'fix':
@@ -99,6 +105,7 @@ Flags for 'fix':
   --apply                 Execute verified remediation command
   -y, --yes               Skip confirmation prompt when running with --apply
   -b, --baseline <file>   Use custom baseline .ndiff snapshot (when target is used)
+  --remote <host>         Capture failing snapshot remotely via SSH for comparison
   --timeout <dur>         Timeout for remediation & canary verification (default: 10s)
   --no-rollback           Disable automated rollback if canary probe fails
   --ai                    Force Gemini AI reasoning synthesis layer
@@ -112,14 +119,24 @@ Flags for 'watch':
   --json                  Stream events as line-delimited JSON (NDJSON)
   --once                  Audit baseline drift once and exit (exit 0: healthy, 2: drift detected)
 
+Flags for 'test':
+  --generate <target|file> Generate starter netdiff.yaml assertions from live target or .ndiff snapshot
+  -o, --output <file>      Write generated assertion spec to file (when using --generate)
+  -j, --json               Output structured JSON test suite results
+  --timeout <dur>          Per-target assertion capture timeout (default: 10s)
+
 Flags for 'report':
-  -o, --output <file>     Output report to file instead of stdout
+  -o, --output <file>     Output report to file instead of stdout (.md, .html, or .svg)
   --html                  Generate standalone interactive HTML report (offline-capable)
+  --remote <host>         Capture second snapshot remotely via SSH
+  -b, --baseline <file>   Use custom baseline snapshot (when used with --remote)
   --ai                    Force Gemini AI reasoning synthesis layer
   --no-ai                 Disable Gemini AI reasoning
 
 Flags for 'ui':
   -p, --port <port>       Local HTTP port to serve UI on (default: 8080)
+  --remote <host>         Capture second snapshot remotely via SSH
+  -b, --baseline <file>   Use custom baseline snapshot (when used with --remote)
   --no-browser            Do not automatically open default web browser
   --ai                    Enable Gemini AI reasoning synthesis in UI
 
@@ -134,19 +151,18 @@ Examples:
   netdiff diagnose api.internal.corp:443 --validate
   netdiff check api.internal.corp:443
   netdiff capture api.internal.corp:443 -o host-a.ndiff
-  netdiff capture api.internal.corp:443 -o host-b.ndiff
+  netdiff capture api.internal.corp:443 -j       # JSON snapshot to stdout
   netdiff compare host-a.ndiff host-b.ndiff
-  netdiff graph host-a.ndiff host-b.ndiff
+  netdiff compare api.internal.corp:443 --remote deploy@staging
+  netdiff graph host-a.ndiff host-b.ndiff --export incident.svg
   netdiff explain host-a.ndiff host-b.ndiff
-  netdiff explain host-a.ndiff host-b.ndiff --validate
   netdiff ask host-a.ndiff host-b.ndiff "Why is the connection timing out?"
-  netdiff ask api.internal.corp:443 "Is this blocked by firewall or routing?"
   netdiff fix host-a.ndiff host-b.ndiff --dry-run
   netdiff fix host-a.ndiff host-b.ndiff --apply -y
-  netdiff fix api.internal.corp:443 --apply
   netdiff watch api.internal.corp:443 --interval 15s
-  netdiff watch api.internal.corp:443 --once
-  netdiff report host-a.ndiff host-b.ndiff -o incident.md
+  netdiff test --generate api.internal.corp:443 -o netdiff.yaml
+  netdiff test netdiff.yaml
+  netdiff report host-a.ndiff host-b.ndiff -o incident.html
   netdiff ui host-a.ndiff host-b.ndiff -p 8080
   netdiff probe TEST_INTERFACE_STATE eth0
   netdiff probe TEST_TCP_BIND_INTERFACE tun0 -t api.internal.corp:443
@@ -199,6 +215,9 @@ func main() {
 
 	case "watch":
 		runWatch(os.Args[2:])
+
+	case "test":
+		runTest(os.Args[2:])
 
 	case "report":
 		runReport(os.Args[2:])
@@ -397,6 +416,8 @@ func runCapture(args []string) {
 	fs := flag.NewFlagSet("capture", flag.ExitOnError)
 	outputFile := fs.String("o", "", "Path to output .ndiff snapshot file")
 	fs.StringVar(outputFile, "output", "", "Path to output .ndiff snapshot file")
+	asJSON := fs.Bool("j", false, "Output raw .ndiff JSON snapshot directly to stdout")
+	fs.BoolVar(asJSON, "json", false, "Output raw .ndiff JSON snapshot directly to stdout")
 	remoteHost := fs.String("remote", "", "Execute capture remotely via SSH (e.g. user@staging)")
 
 	args = reorderArgs(args)
@@ -418,7 +439,9 @@ func runCapture(args []string) {
 
 	var snap *model.Snapshot
 	if *remoteHost != "" {
-		fmt.Printf("Capturing remote network state for %s via ssh to %s...\n", tgt.Raw, *remoteHost)
+		if !*asJSON {
+			fmt.Printf("Capturing remote network state for %s via ssh to %s...\n", tgt.Raw, *remoteHost)
+		}
 		sshClient := remote.NewClient()
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
@@ -428,7 +451,9 @@ func runCapture(args []string) {
 			os.Exit(1)
 		}
 	} else {
-		fmt.Printf("Capturing target-specific network state for %s...\n", tgt.Raw)
+		if !*asJSON {
+			fmt.Printf("Capturing target-specific network state for %s...\n", tgt.Raw)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
@@ -440,16 +465,113 @@ func runCapture(args []string) {
 		}
 	}
 
-	p := printer.New()
-	p.PrintCapturePath(snap)
-
 	if *outputFile != "" {
 		if err := snapshot.Save(*outputFile, snap); err != nil {
 			fmt.Fprintf(os.Stderr, "Error saving snapshot: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("✓ Saved snapshot to %s\n", *outputFile)
+		if !*asJSON {
+			p := printer.New()
+			p.PrintCapturePath(snap)
+			fmt.Printf("✓ Saved snapshot to %s\n", *outputFile)
+		}
+	} else if !*asJSON {
+		p := printer.New()
+		p.PrintCapturePath(snap)
 	}
+
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(snap); err != nil {
+			fmt.Fprintf(os.Stderr, "Error encoding snapshot JSON: %v\n", err)
+			os.Exit(1)
+		}
+	}
+}
+
+type localCapturer interface {
+	Capture(ctx context.Context, target model.Target) (*model.Snapshot, error)
+}
+
+// resolvePairSnapshots loads working & failing snapshots from local files or streams the
+// second snapshot remotely over SSH when remoteHost is provided.
+func resolvePairSnapshots(args []string, remoteHost, baselineFile, cmdName string, quiet bool) (*model.Snapshot, *model.Snapshot, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	return resolvePairSnapshotsWith(ctx, args, remoteHost, baselineFile, cmdName, quiet, remote.NewClient(), probe.NewEngine())
+}
+
+func resolvePairSnapshotsWith(ctx context.Context, args []string, remoteHost, baselineFile, cmdName string, quiet bool, sshClient remote.SSHClient, engine localCapturer) (*model.Snapshot, *model.Snapshot, error) {
+	if remoteHost != "" {
+		if len(args) < 1 {
+			return nil, nil, fmt.Errorf("%s with --remote requires a target or local snapshot (e.g. netdiff %s api.corp:443 --remote staging)", cmdName, cmdName)
+		}
+
+		var snapA *model.Snapshot
+		var targetRaw string
+
+		if _, statErr := os.Stat(args[0]); statErr == nil {
+			var err error
+			snapA, err = snapshot.Load(args[0])
+			if err != nil {
+				return nil, nil, fmt.Errorf("loading %s: %w", args[0], err)
+			}
+			targetRaw = snapA.Target.Raw
+		} else {
+			tgt, parseErr := target.Parse(args[0])
+			if parseErr != nil {
+				return nil, nil, fmt.Errorf("parsing target %q: %w", args[0], parseErr)
+			}
+			targetRaw = tgt.Raw
+
+			bPath := baselineFile
+			if bPath == "" {
+				bPath, _ = defaultBaselinePath(tgt.Raw)
+			}
+			if _, statErr := os.Stat(bPath); statErr == nil {
+				var err error
+				snapA, err = snapshot.Load(bPath)
+				if err != nil {
+					return nil, nil, fmt.Errorf("loading baseline %s: %w", bPath, err)
+				}
+			} else {
+				if !quiet {
+					fmt.Printf("Capturing local snapshot for %s...\n", tgt.Raw)
+				}
+				var err error
+				snapA, err = engine.Capture(ctx, tgt)
+				if err != nil {
+					return nil, nil, fmt.Errorf("capturing local snapshot: %w", err)
+				}
+			}
+		}
+
+		if !quiet {
+			fmt.Printf("Capturing remote snapshot for %s via ssh to %s...\n", targetRaw, remoteHost)
+		}
+		snapB, err := sshClient.CaptureSnapshot(ctx, remoteHost, targetRaw)
+		if err != nil {
+			return nil, nil, fmt.Errorf("remote capture error: %w", err)
+		}
+		return snapA, snapB, nil
+	}
+
+	if len(args) < 2 {
+		return nil, nil, fmt.Errorf("%s requires two snapshot files: netdiff %s <good.ndiff> <bad.ndiff>", cmdName, cmdName)
+	}
+
+	snapA, err := snapshot.Load(args[0])
+	if err != nil {
+		return nil, nil, fmt.Errorf("loading %s: %w", args[0], err)
+	}
+
+	snapB, err := snapshot.Load(args[1])
+	if err != nil {
+		return nil, nil, fmt.Errorf("loading %s: %w", args[1], err)
+	}
+
+	return snapA, snapB, nil
 }
 
 func runCompare(args []string) {
@@ -471,83 +593,10 @@ func runCompare(args []string) {
 		os.Exit(1)
 	}
 
-	files := fs.Args()
-	var snapA, snapB *model.Snapshot
-	var err error
-
-	if *remoteHost != "" {
-		if len(files) < 1 {
-			fmt.Fprintln(os.Stderr, "Error: compare with --remote requires a target or local snapshot (e.g. netdiff compare api.corp:443 --remote staging)")
-			os.Exit(1)
-		}
-
-		sshClient := remote.NewClient()
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-		defer cancel()
-
-		if _, statErr := os.Stat(files[0]); statErr == nil {
-			snapA, err = snapshot.Load(files[0])
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", files[0], err)
-				os.Exit(1)
-			}
-			fmt.Printf("Capturing remote snapshot for %s via ssh to %s...\n", snapA.Target.Raw, *remoteHost)
-			snapB, err = sshClient.CaptureSnapshot(ctx, *remoteHost, snapA.Target.Raw)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Remote capture error: %v\n", err)
-				os.Exit(1)
-			}
-		} else {
-			tgt, parseErr := target.Parse(files[0])
-			if parseErr != nil {
-				fmt.Fprintf(os.Stderr, "Error parsing target %q: %v\n", files[0], parseErr)
-				os.Exit(1)
-			}
-
-			bPath := *baselineFile
-			if bPath == "" {
-				bPath, _ = defaultBaselinePath(tgt.Raw)
-			}
-			if _, statErr := os.Stat(bPath); statErr == nil {
-				snapA, err = snapshot.Load(bPath)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Error loading baseline %s: %v\n", bPath, err)
-					os.Exit(1)
-				}
-			} else {
-				fmt.Printf("Capturing local snapshot for %s...\n", tgt.Raw)
-				engine := probe.NewEngine()
-				snapA, err = engine.Capture(ctx, tgt)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Error capturing local snapshot: %v\n", err)
-					os.Exit(1)
-				}
-			}
-
-			fmt.Printf("Capturing remote snapshot for %s via ssh to %s...\n", tgt.Raw, *remoteHost)
-			snapB, err = sshClient.CaptureSnapshot(ctx, *remoteHost, tgt.Raw)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Remote capture error: %v\n", err)
-				os.Exit(1)
-			}
-		}
-	} else {
-		if len(files) < 2 {
-			fmt.Fprintln(os.Stderr, "Error: compare requires two snapshot files: netdiff compare <good.ndiff> <bad.ndiff>")
-			os.Exit(1)
-		}
-
-		snapA, err = snapshot.Load(files[0])
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", files[0], err)
-			os.Exit(1)
-		}
-
-		snapB, err = snapshot.Load(files[1])
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", files[1], err)
-			os.Exit(1)
-		}
+	snapA, snapB, err := resolvePairSnapshots(fs.Args(), *remoteHost, *baselineFile, "compare", *asJSON)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
 	}
 
 	comparison := diff.Compare(snapA, snapB)
@@ -586,83 +635,10 @@ func runGraph(args []string) {
 		os.Exit(1)
 	}
 
-	files := fs.Args()
-	var snapA, snapB *model.Snapshot
-	var err error
-
-	if *remoteHost != "" {
-		if len(files) < 1 {
-			fmt.Fprintln(os.Stderr, "Error: graph with --remote requires a target or local snapshot (e.g. netdiff graph api.corp:443 --remote staging)")
-			os.Exit(1)
-		}
-
-		sshClient := remote.NewClient()
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-		defer cancel()
-
-		if _, statErr := os.Stat(files[0]); statErr == nil {
-			snapA, err = snapshot.Load(files[0])
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", files[0], err)
-				os.Exit(1)
-			}
-			fmt.Printf("Capturing remote snapshot for %s via ssh to %s...\n", snapA.Target.Raw, *remoteHost)
-			snapB, err = sshClient.CaptureSnapshot(ctx, *remoteHost, snapA.Target.Raw)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Remote capture error: %v\n", err)
-				os.Exit(1)
-			}
-		} else {
-			tgt, parseErr := target.Parse(files[0])
-			if parseErr != nil {
-				fmt.Fprintf(os.Stderr, "Error parsing target %q: %v\n", files[0], parseErr)
-				os.Exit(1)
-			}
-
-			bPath := *baselineFile
-			if bPath == "" {
-				bPath, _ = defaultBaselinePath(tgt.Raw)
-			}
-			if _, statErr := os.Stat(bPath); statErr == nil {
-				snapA, err = snapshot.Load(bPath)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Error loading baseline %s: %v\n", bPath, err)
-					os.Exit(1)
-				}
-			} else {
-				fmt.Printf("Capturing local snapshot for %s...\n", tgt.Raw)
-				engine := probe.NewEngine()
-				snapA, err = engine.Capture(ctx, tgt)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Error capturing local snapshot: %v\n", err)
-					os.Exit(1)
-				}
-			}
-
-			fmt.Printf("Capturing remote snapshot for %s via ssh to %s...\n", tgt.Raw, *remoteHost)
-			snapB, err = sshClient.CaptureSnapshot(ctx, *remoteHost, tgt.Raw)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Remote capture error: %v\n", err)
-				os.Exit(1)
-			}
-		}
-	} else {
-		if len(files) < 2 {
-			fmt.Fprintln(os.Stderr, "Error: graph requires two snapshot files: netdiff graph <good.ndiff> <bad.ndiff> [--ai] [--no-ai]")
-			os.Exit(1)
-		}
-
-		snapA, err = snapshot.Load(files[0])
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", files[0], err)
-			os.Exit(1)
-		}
-
-		snapB, err = snapshot.Load(files[1])
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", files[1], err)
-			os.Exit(1)
-		}
+	snapA, snapB, err := resolvePairSnapshots(fs.Args(), *remoteHost, *baselineFile, "graph", false)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
 	}
 
 	comparison := diff.Compare(snapA, snapB)
@@ -708,27 +684,18 @@ func runExplain(args []string) {
 	validateFlag := fs.Bool("validate", false, "Immediately execute recommended validation probe against target")
 	graphFlag := fs.Bool("g", false, "Render terminal causal dependency graph")
 	fs.BoolVar(graphFlag, "graph", false, "Render terminal causal dependency graph")
+	remoteHost := fs.String("remote", "", "Capture second snapshot remotely via SSH (e.g. user@staging)")
+	baselineFile := fs.String("b", "", "Custom baseline snapshot")
+	fs.StringVar(baselineFile, "baseline", "", "Custom baseline snapshot")
 
 	args = reorderArgs(args)
 	if err := fs.Parse(args); err != nil {
 		os.Exit(1)
 	}
 
-	files := fs.Args()
-	if len(files) < 2 {
-		fmt.Fprintln(os.Stderr, "Error: explain requires two snapshot files: netdiff explain <good.ndiff> <bad.ndiff> [--ai] [--no-ai] [--validate]")
-		os.Exit(1)
-	}
-
-	snapA, err := snapshot.Load(files[0])
+	snapA, snapB, err := resolvePairSnapshots(fs.Args(), *remoteHost, *baselineFile, "explain", false)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", files[0], err)
-		os.Exit(1)
-	}
-
-	snapB, err := snapshot.Load(files[1])
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", files[1], err)
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -842,6 +809,7 @@ func runAsk(args []string) {
 	fs := flag.NewFlagSet("ask", flag.ExitOnError)
 	baselineFile := fs.String("b", "", "Custom baseline .ndiff snapshot file")
 	fs.StringVar(baselineFile, "baseline", "", "Custom baseline .ndiff snapshot file")
+	remoteHost := fs.String("remote", "", "Capture failing snapshot remotely via SSH (e.g. user@staging)")
 	asJSON := fs.Bool("j", false, "Output response as JSON")
 	fs.BoolVar(asJSON, "json", false, "Output response as JSON")
 
@@ -854,7 +822,7 @@ func runAsk(args []string) {
 	if len(remaining) < 2 {
 		fmt.Fprintln(os.Stderr, "Error: 'ask' requires either:")
 		fmt.Fprintln(os.Stderr, "  netdiff ask <good.ndiff> <bad.ndiff> \"<question>\"")
-		fmt.Fprintln(os.Stderr, "  netdiff ask <target> \"<question>\"")
+		fmt.Fprintln(os.Stderr, "  netdiff ask <target> \"<question>\" [--remote user@host]")
 		os.Exit(1)
 	}
 
@@ -868,85 +836,66 @@ func runAsk(args []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
-	if len(remaining) >= 3 {
-		// Two snapshot files + question
-		goodFile := remaining[0]
-		badFile := remaining[1]
-		question := remaining[2]
+	var comparison *model.ComparisonReport
+	var question string
 
-		snapA, err := snapshot.Load(goodFile)
+	if *remoteHost != "" {
+		question = remaining[len(remaining)-1]
+		pairArgs := remaining[:len(remaining)-1]
+		snapA, snapB, err := resolvePairSnapshots(pairArgs, *remoteHost, *baselineFile, "ask", *asJSON)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", goodFile, err)
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		comparison = diff.Compare(snapA, snapB)
+	} else if len(remaining) >= 3 {
+		question = remaining[2]
+		snapA, snapB, err := resolvePairSnapshots(remaining[:2], "", *baselineFile, "ask", *asJSON)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		comparison = diff.Compare(snapA, snapB)
+	} else {
+		// 2 arguments: <target> <question> against local baseline
+		targetArg := remaining[0]
+		question = remaining[1]
+
+		tgt, err := target.Parse(targetArg)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error parsing target %q: %v\n", targetArg, err)
 			os.Exit(1)
 		}
 
-		snapB, err := snapshot.Load(badFile)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", badFile, err)
-			os.Exit(1)
-		}
-
-		comparison := diff.Compare(snapA, snapB)
-		answer, err := reasoner.Ask(ctx, comparison, question)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error answering question: %v\n", err)
-			os.Exit(1)
-		}
-
-		if *asJSON {
-			out := map[string]string{
-				"target":   comparison.Target.Raw,
-				"question": question,
-				"answer":   answer,
+		bPath := *baselineFile
+		if bPath == "" {
+			bPath, err = defaultBaselinePath(tgt.Raw)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error determining baseline path: %v\n", err)
+				os.Exit(1)
 			}
-			enc := json.NewEncoder(os.Stdout)
-			enc.SetIndent("", "  ")
-			_ = enc.Encode(out)
-			return
 		}
 
-		p.PrintAsk(comparison.Target.Raw, question, answer)
-		return
-	}
-
-	// 2 arguments: <target> <question>
-	targetArg := remaining[0]
-	question := remaining[1]
-
-	tgt, err := target.Parse(targetArg)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error parsing target %q: %v\n", targetArg, err)
-		os.Exit(1)
-	}
-
-	bPath := *baselineFile
-	if bPath == "" {
-		bPath, err = defaultBaselinePath(tgt.Raw)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error determining baseline path: %v\n", err)
+		if _, err := os.Stat(bPath); os.IsNotExist(err) {
+			fmt.Fprintf(os.Stderr, "Baseline snapshot not found at %s.\nRun 'netdiff diagnose %s' first to capture a working baseline, or pass two snapshots:\n  netdiff ask <good.ndiff> <bad.ndiff> %q\n", bPath, tgt.Raw, question)
 			os.Exit(1)
 		}
+
+		baseSnap, err := snapshot.Load(bPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error loading baseline %s: %v\n", bPath, err)
+			os.Exit(1)
+		}
+
+		engine := probe.NewEngine()
+		currSnap, err := engine.Capture(ctx, tgt)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error capturing current state: %v\n", err)
+			os.Exit(1)
+		}
+		comparison = diff.Compare(baseSnap, currSnap)
 	}
 
-	if _, err := os.Stat(bPath); os.IsNotExist(err) {
-		fmt.Fprintf(os.Stderr, "Baseline snapshot not found at %s.\nRun 'netdiff diagnose %s' first to capture a working baseline, or pass two snapshots:\n  netdiff ask <good.ndiff> <bad.ndiff> %q\n", bPath, tgt.Raw, question)
-		os.Exit(1)
-	}
-
-	baseSnap, err := snapshot.Load(bPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading baseline %s: %v\n", bPath, err)
-		os.Exit(1)
-	}
-
-	engine := probe.NewEngine()
-	currSnap, err := engine.Capture(ctx, tgt)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error capturing current state: %v\n", err)
-		os.Exit(1)
-	}
-
-	comparison := diff.Compare(baseSnap, currSnap)
 	answer, err := reasoner.Ask(ctx, comparison, question)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error answering question: %v\n", err)
@@ -976,6 +925,7 @@ func runFix(args []string) {
 	fs.BoolVar(yes, "yes", false, "Skip confirmation prompt when running with --apply")
 	baselineFile := fs.String("b", "", "Custom baseline .ndiff snapshot file")
 	fs.StringVar(baselineFile, "baseline", "", "Custom baseline .ndiff snapshot file")
+	remoteHost := fs.String("remote", "", "Capture failing snapshot remotely via SSH for comparison")
 	timeout := fs.Duration("timeout", 10*time.Second, "Timeout for remediation & canary verification")
 	noRollback := fs.Bool("no-rollback", false, "Disable automated rollback if canary probe fails")
 	aiFlag := fs.Bool("ai", false, "Force Gemini AI reasoning synthesis layer")
@@ -1002,16 +952,10 @@ func runFix(args []string) {
 	var comparison *model.ComparisonReport
 	var tgt model.Target
 
-	if len(remaining) >= 2 {
-		// Two snapshots: good.ndiff and bad.ndiff
-		snapA, err := snapshot.Load(remaining[0])
+	if *remoteHost != "" || len(remaining) >= 2 {
+		snapA, snapB, err := resolvePairSnapshots(remaining, *remoteHost, *baselineFile, "fix", false)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", remaining[0], err)
-			os.Exit(1)
-		}
-		snapB, err := snapshot.Load(remaining[1])
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", remaining[1], err)
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
 		comparison = diff.Compare(snapA, snapB)
@@ -1254,6 +1198,9 @@ func runReport(args []string) {
 	outputFile := fs.String("o", "", "Path to output report file")
 	fs.StringVar(outputFile, "output", "", "Path to output report file")
 	htmlFlag := fs.Bool("html", false, "Generate standalone interactive HTML report")
+	remoteHost := fs.String("remote", "", "Capture second snapshot remotely via SSH (e.g. user@staging)")
+	baselineFile := fs.String("b", "", "Custom baseline snapshot")
+	fs.StringVar(baselineFile, "baseline", "", "Custom baseline snapshot")
 	aiFlag := fs.Bool("ai", false, "Force Gemini AI reasoning synthesis layer")
 	noAIFlag := fs.Bool("no-ai", false, "Disable Gemini AI reasoning and use local deterministic engine")
 
@@ -1262,21 +1209,9 @@ func runReport(args []string) {
 		os.Exit(1)
 	}
 
-	files := fs.Args()
-	if len(files) < 2 {
-		fmt.Fprintln(os.Stderr, "Error: report requires two snapshot files: netdiff report <good.ndiff> <bad.ndiff> [-o report.html] [--html] [--ai]")
-		os.Exit(1)
-	}
-
-	snapA, err := snapshot.Load(files[0])
+	snapA, snapB, err := resolvePairSnapshots(fs.Args(), *remoteHost, *baselineFile, "report", *outputFile == "")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", files[0], err)
-		os.Exit(1)
-	}
-
-	snapB, err := snapshot.Load(files[1])
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", files[1], err)
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -1326,6 +1261,9 @@ func runUI(args []string) {
 	fs := flag.NewFlagSet("ui", flag.ExitOnError)
 	port := fs.Int("p", 8080, "Local HTTP port to serve UI on")
 	fs.IntVar(port, "port", 8080, "Local HTTP port to serve UI on")
+	remoteHost := fs.String("remote", "", "Capture second snapshot remotely via SSH (e.g. user@staging)")
+	baselineFile := fs.String("b", "", "Custom baseline snapshot")
+	fs.StringVar(baselineFile, "baseline", "", "Custom baseline snapshot")
 	noBrowser := fs.Bool("no-browser", false, "Do not automatically launch web browser")
 	aiFlag := fs.Bool("ai", false, "Enable Gemini AI reasoning synthesis in UI")
 
@@ -1334,21 +1272,9 @@ func runUI(args []string) {
 		os.Exit(1)
 	}
 
-	files := fs.Args()
-	if len(files) < 2 {
-		fmt.Fprintln(os.Stderr, "Error: ui requires two snapshot files: netdiff ui <good.ndiff> <bad.ndiff> [-p 8080] [--no-browser]")
-		os.Exit(1)
-	}
-
-	snapA, err := snapshot.Load(files[0])
+	snapA, snapB, err := resolvePairSnapshots(fs.Args(), *remoteHost, *baselineFile, "ui", false)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", files[0], err)
-		os.Exit(1)
-	}
-
-	snapB, err := snapshot.Load(files[1])
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading %s: %v\n", files[1], err)
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -1360,6 +1286,127 @@ func runUI(args []string) {
 		fmt.Fprintf(os.Stderr, "UI server error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func runTest(args []string) {
+	fs := flag.NewFlagSet("test", flag.ExitOnError)
+	generateFrom := fs.String("generate", "", "Generate starter netdiff.yaml assertions from target host:port or .ndiff snapshot")
+	outputFile := fs.String("o", "", "Output path for generated assertion spec")
+	fs.StringVar(outputFile, "output", "", "Output path for generated assertion spec")
+	asJSON := fs.Bool("j", false, "Output test results as JSON")
+	fs.BoolVar(asJSON, "json", false, "Output test results as JSON")
+	timeout := fs.Duration("timeout", 10*time.Second, "Per-target capture timeout")
+
+	args = reorderArgs(args)
+	if err := fs.Parse(args); err != nil {
+		os.Exit(1)
+	}
+
+	if *generateFrom != "" {
+		var snap *model.Snapshot
+		var err error
+		if _, statErr := os.Stat(*generateFrom); statErr == nil {
+			snap, err = snapshot.Load(*generateFrom)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error loading snapshot %s: %v\n", *generateFrom, err)
+				os.Exit(1)
+			}
+		} else {
+			tgt, parseErr := target.Parse(*generateFrom)
+			if parseErr != nil {
+				fmt.Fprintf(os.Stderr, "Error parsing target %q: %v\n", *generateFrom, parseErr)
+				os.Exit(1)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+			defer cancel()
+			snap, err = probe.NewEngine().Capture(ctx, tgt)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error capturing %s: %v\n", tgt.Raw, err)
+				os.Exit(1)
+			}
+		}
+
+		yamlText := spec.GenerateFromSnapshot(snap, "")
+		if *outputFile != "" {
+			if err := os.WriteFile(*outputFile, []byte(yamlText), 0644); err != nil {
+				fmt.Fprintf(os.Stderr, "Error writing %s: %v\n", *outputFile, err)
+				os.Exit(1)
+			}
+			fmt.Printf("✓ Generated assertion spec at %s\n", *outputFile)
+		} else {
+			fmt.Print(yamlText)
+		}
+		return
+	}
+
+	specPath := ""
+	if remaining := fs.Args(); len(remaining) > 0 {
+		specPath = remaining[0]
+	} else {
+		for _, candidate := range []string{"netdiff.yaml", "netdiff.yml", "netdiff.json"} {
+			if _, err := os.Stat(candidate); err == nil {
+				specPath = candidate
+				break
+			}
+		}
+	}
+
+	if specPath == "" {
+		fmt.Fprintln(os.Stderr, "Error: no assertion spec found (expected netdiff.yaml or pass path: netdiff test <spec.yaml>)")
+		fmt.Fprintln(os.Stderr, "Tip: Generate one from a healthy endpoint: netdiff test --generate api.corp:443 -o netdiff.yaml")
+		os.Exit(1)
+	}
+
+	raw, err := os.ReadFile(specPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error reading %s: %v\n", specPath, err)
+		os.Exit(1)
+	}
+
+	sf, err := spec.Parse(raw)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error parsing %s: %v\n", specPath, err)
+		os.Exit(1)
+	}
+
+	if !*asJSON {
+		fmt.Printf("\n%s%s=== NetDiff Network Assertion Runner ===%s\n", printer.ColorBold, printer.ColorCyan, printer.ColorReset)
+		fmt.Printf("Running %d assertion(s) from %s...\n\n", len(sf.Assertions), specPath)
+	}
+
+	suite := spec.Run(context.Background(), sf, probe.NewEngine(), *timeout)
+
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(suite)
+		if suite.Failed > 0 {
+			os.Exit(1)
+		}
+		return
+	}
+
+	for _, r := range suite.Results {
+		if r.Passed {
+			fmt.Printf("  %sPASS%s  %s (%s) [%dms]\n", printer.ColorBold+printer.ColorGreen, printer.ColorReset, r.Name, r.Target, r.DurationMs)
+			if r.Summary != "" {
+				fmt.Printf("        %s%s%s\n", printer.ColorMuted, r.Summary, printer.ColorReset)
+			}
+		} else {
+			fmt.Printf("  %sFAIL%s  %s (%s) [%dms]\n", printer.ColorBold+printer.ColorRed, printer.ColorReset, r.Name, r.Target, r.DurationMs)
+			for _, f := range r.Failures {
+				fmt.Printf("        %s• %s%s\n", printer.ColorRed, f, printer.ColorReset)
+			}
+		}
+	}
+
+	fmt.Println()
+	if suite.Failed == 0 {
+		fmt.Printf("%s✓ PASS: %d/%d assertions passed (%dms)%s\n\n", printer.ColorBold+printer.ColorGreen, suite.Passed, suite.Total, suite.DurationMs, printer.ColorReset)
+		return
+	}
+	fmt.Printf("%s✗ FAIL: %d/%d assertions passed, %d failed (%dms)%s\n\n", printer.ColorBold+printer.ColorRed, suite.Passed, suite.Total, suite.Failed, suite.DurationMs, printer.ColorReset)
+	os.Exit(1)
 }
 
 func runProbe(args []string) {
@@ -1462,7 +1509,7 @@ func reorderArgs(args []string) []string {
 		arg := args[i]
 		if strings.HasPrefix(arg, "-") {
 			flags = append(flags, arg)
-			if (arg == "-o" || arg == "--output" || arg == "--export" || arg == "--remote" || arg == "-t" || arg == "--target" || arg == "-p" || arg == "--port" || arg == "-b" || arg == "--baseline" || arg == "--interval" || arg == "--count" || arg == "--timeout") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+			if (arg == "-o" || arg == "--output" || arg == "--export" || arg == "--remote" || arg == "--generate" || arg == "-t" || arg == "--target" || arg == "-p" || arg == "--port" || arg == "-b" || arg == "--baseline" || arg == "--interval" || arg == "--count" || arg == "--timeout") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				i++
 				flags = append(flags, args[i])
 			}

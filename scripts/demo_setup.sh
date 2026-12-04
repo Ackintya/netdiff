@@ -142,6 +142,13 @@ ip netns exec "$BAD_NS" ./netdiff check "$TARGET_IP:$TARGET_PORT"
 
 echo ""
 echo "=========================================================="
+echo " NetDiff Declarative Assertions (netdiff test)"
+echo "=========================================================="
+./netdiff test --generate /tmp/good.ndiff -o /tmp/netdiff-demo.yaml
+ip netns exec "$BAD_NS" ./netdiff test /tmp/netdiff-demo.yaml
+
+echo ""
+echo "=========================================================="
 echo " NetDiff Proactive Baseline Drift Monitor (netdiff watch)"
 echo "=========================================================="
 ip netns exec "$GOOD_NS" ./netdiff watch "$TARGET_IP:$TARGET_PORT" --baseline /tmp/good.ndiff --count 2 --interval 2s

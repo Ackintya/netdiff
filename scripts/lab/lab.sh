@@ -359,7 +359,13 @@ lab_run_all() {
 
   echo ""
   echo "=========================================================="
-  echo " NetDiff v0.4 Laboratory Results: $passed Passed, $failed Failed"
+  echo " Testing JSON Capture & Declarative Assertions (netdiff test)"
+  echo "=========================================================="
+  lab_test_spec "$OUTPUT_DIR/good.ndiff"
+
+  echo ""
+  echo "=========================================================="
+  echo " NetDiff v0.5 Laboratory Results: $passed Passed, $failed Failed"
   echo "=========================================================="
 
   lab_cleanup
@@ -397,6 +403,34 @@ lab_watch() {
   ip netns exec "$CLIENT_NS" "$NETDIFF_BIN" watch "$TARGET_HOST" --baseline "$good_file" --count 2 --interval 2s
 }
 
+# 11. JSON capture and declarative network assertions inside client namespace
+lab_test_spec() {
+  check_prereqs
+  local good_file="${1:-$OUTPUT_DIR/good.ndiff}"
+  local spec_file="$OUTPUT_DIR/netdiff-lab.yaml"
+
+  echo "Checking JSON stdout capture format (netdiff capture -j)..."
+  local json_out
+  json_out="$(ip netns exec "$CLIENT_NS" "$NETDIFF_BIN" capture -j "$TARGET_HOST")"
+  echo "$json_out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["target"]["raw"]'
+
+  echo "Generating starter assertion spec from baseline..."
+  "$NETDIFF_BIN" test --generate "$good_file" -o "$spec_file"
+
+  echo "Running assertions on healthy namespace..."
+  ip netns exec "$CLIENT_NS" "$NETDIFF_BIN" test "$spec_file"
+
+  echo "Injecting temporary fault to verify assertion failure exit code..."
+  ip -n "$CLIENT_NS" link set veth-client down
+  if ip netns exec "$CLIENT_NS" "$NETDIFF_BIN" test "$spec_file" >/dev/null 2>&1; then
+    echo "FAIL: netdiff test unexpectedly passed while interface was down" >&2
+    ip -n "$CLIENT_NS" link set veth-client up
+    exit 1
+  fi
+  ip -n "$CLIENT_NS" link set veth-client up
+  echo "✓ netdiff capture -j and netdiff test verified end-to-end."
+}
+
 usage() {
   echo "NetDiff Laboratory Controller"
   echo "Usage: $0 <command> [args]"
@@ -409,9 +443,10 @@ usage() {
   echo "  verify <scenario>      Compare baseline to scenario snapshot and run validation probe"
   echo "  fix <scenario>         Execute guarded automated remediation inside client namespace"
   echo "  watch                  Execute proactive baseline drift audit"
+  echo "  test                   Verify capture -j and declarative netdiff test assertions"
   echo "  restore                Restore environment to clean working baseline"
   echo "  cleanup                Tear down namespaces, kill servers, and clean temporary files"
-  echo "  run-all                Execute full automated test suite for all 6 scenarios"
+  echo "  run-all                Execute full automated test suite for all scenarios"
 }
 
 case "${1:-}" in
@@ -422,6 +457,7 @@ case "${1:-}" in
   verify)   lab_verify "${2:-}" ;;
   fix)      lab_fix "${2:-}" ;;
   watch)    lab_watch "${2:-}" ;;
+  test)     lab_test_spec "${2:-}" ;;
   restore)  lab_restore ;;
   cleanup)  lab_cleanup ;;
   run-all)  lab_run_all ;;

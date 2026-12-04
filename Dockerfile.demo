@@ -1,4 +1,4 @@
-FROM golang:1.22-alpine
+FROM golang:1.26-alpine
 
 # Install bash, iproute2 (ip netns, ip route, ip rule), iptables, and python3 for mock server
 RUN apk add --no-cache bash iproute2 iptables python3 curl

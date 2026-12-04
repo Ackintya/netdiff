@@ -55,6 +55,7 @@ NetDiff evaluates divergence in causal kernel order—$\text{Hostname} \rightarr
 <details>
 <summary><strong>Key Features: AI Q&amp;A, Guarded Auto-Fix &amp; Drift Monitor</strong></summary>
 
+- **Declarative Network Assertions (`netdiff test`)**: Define target expectations (`tcp_status`, `max_latency_ms`, `egress_interface`, `routing_table`, `tls_min_expiry_days`) in `netdiff.yaml`—or generate one with `netdiff test --generate api.corp:443 -o netdiff.yaml`—to gate deploys in CI/CD.
 - **100% Offline-First + Optional Gemini AI**: Core differential analysis, remediation generation, and Q&A work offline. Save an optional API key with `netdiff auth <key>` for open-ended schema-grounded synthesis.
 - **Conversational Q&A (`netdiff ask`)**: Ask `netdiff ask good.ndiff bad.ndiff "Why is this timing out?"` grounded strictly in captured snapshot evidence.
 - **Guarded Automated Fix (`netdiff fix`)**: Preview (`--dry-run`) or apply (`--apply`) verified bash remediations with immediate canary dial checks and automatic rollback if connectivity does not recover.
@@ -85,15 +86,16 @@ NetDiff evaluates divergence in causal kernel order—$\text{Hostname} \rightarr
 |---|---|
 | `netdiff diagnose <target>` | Diagnose target against local baseline |
 | `netdiff check <target>` | Fast single-line reachability check |
-| `netdiff capture <target> [-o file] [--remote host]` | Capture target state locally or via SSH |
-| `netdiff compare <good> <bad> [--remote host] [--export file]` | Diff snapshots and rank causal path differences |
-| `netdiff graph <good> <bad> [--export file.svg]` | Render causal tree or export vector SVG |
-| `netdiff explain <good> <bad>` | Generate diagnostic summary and fix playbook |
-| `netdiff ask <good> <bad> "<question>"` | Evidence-grounded Q&A |
-| `netdiff fix <target> [--dry-run\|--apply]` | Guarded remediation with canary rollback |
+| `netdiff capture <target> [-o file] [-j] [--remote host]` | Capture target network state to file, JSON stdout, or via SSH |
+| `netdiff compare <good> <bad> [--remote host] [--export file]` | Compare snapshots and rank causal path differences |
+| `netdiff graph <good> <bad> [--remote host] [--export file.svg]` | Render terminal ASCII tree or export publication-ready vector SVG |
+| `netdiff explain <good> <bad> [--remote host] [--no-ai]` | Synthesize diagnostic explanation and remediation playbook |
+| `netdiff ask <good> <bad> "<question>"` | Ask conversational debugging questions grounded in snapshot evidence |
+| `netdiff fix <target> [--dry-run\|--apply] [--remote host]` | Guarded remediation with canary probe & rollback protection |
 | `netdiff watch <target> [--interval 30s] [--once]` | Continuous baseline drift check |
-| `netdiff report <good> <bad> [-o file.html\|file.svg]` | Export Markdown, HTML, or SVG report |
-| `netdiff ui <good> <bad> [-p 8080]` | Launch local web explorer |
+| `netdiff test [spec.yaml] [--generate target]` | Run declarative network assertions or generate `netdiff.yaml` |
+| `netdiff report <good> <bad> [--remote host] [-o file]` | Export Markdown, HTML, or SVG report |
+| `netdiff ui <good> <bad> [--remote host] [-p 8080]` | Launch local web explorer |
 | `netdiff auth [key]` / `netdiff config` | Manage optional Gemini API credentials |
 
 **Linux Namespace Lab (`scripts/lab/lab.sh`)**

@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"netdiff/internal/ai"
+	"netdiff/internal/snapshot"
 	"netdiff/pkg/model"
 )
 
@@ -86,6 +88,13 @@ func TestReorderArgs(t *testing.T) {
 	if exportReordered[0] != "--export" || exportReordered[1] != "out.svg" || exportReordered[2] != "--remote" || exportReordered[3] != "staging-host" {
 		t.Errorf("unexpected reorder for --export and --remote: %v", exportReordered)
 	}
+
+	// Test --generate flag reordering
+	testArgs := []string{"--generate", "api.corp:443", "-o", "netdiff.yaml"}
+	testReordered := reorderArgs(testArgs)
+	if testReordered[0] != "--generate" || testReordered[1] != "api.corp:443" {
+		t.Errorf("unexpected reorder for --generate: %v", testReordered)
+	}
 }
 
 func TestShouldEnableAI(t *testing.T) {
@@ -149,5 +158,75 @@ func TestHandleExport(t *testing.T) {
 	}
 	if !strings.Contains(string(htmlData), "<!DOCTYPE html>") {
 		t.Errorf("expected exported HTML to contain <!DOCTYPE html>")
+	}
+}
+
+type mockRemoteSSH struct {
+	snap *model.Snapshot
+}
+
+func (m *mockRemoteSSH) CaptureSnapshot(ctx context.Context, sshSpec string, target string) (*model.Snapshot, error) {
+	return m.snap, nil
+}
+
+type mockLocalCap struct {
+	snap *model.Snapshot
+}
+
+func (m *mockLocalCap) Capture(ctx context.Context, target model.Target) (*model.Snapshot, error) {
+	return m.snap, nil
+}
+
+func TestResolvePairSnapshotsWith_RemoteAndFiles(t *testing.T) {
+	tmpDir := t.TempDir()
+	goodFile := filepath.Join(tmpDir, "good.ndiff")
+	badFile := filepath.Join(tmpDir, "bad.ndiff")
+
+	goodSnap := &model.Snapshot{
+		SchemaVersion: "ndiff/v1",
+		Metadata:      model.SnapshotMetadata{Hostname: "local-good"},
+		Target:        model.Target{Raw: "api.corp:443", Host: "api.corp", Port: 443},
+	}
+	badSnap := &model.Snapshot{
+		SchemaVersion: "ndiff/v1",
+		Metadata:      model.SnapshotMetadata{Hostname: "remote-bad"},
+		Target:        model.Target{Raw: "api.corp:443", Host: "api.corp", Port: 443},
+	}
+
+	if err := snapshot.Save(goodFile, goodSnap); err != nil {
+		t.Fatalf("failed to save good snapshot: %v", err)
+	}
+	if err := snapshot.Save(badFile, badSnap); err != nil {
+		t.Fatalf("failed to save bad snapshot: %v", err)
+	}
+
+	// 1. Two files
+	a, b, err := resolvePairSnapshotsWith(context.Background(), []string{goodFile, badFile}, "", "", "compare", true, nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error for file pair: %v", err)
+	}
+	if a.Metadata.Hostname != "local-good" || b.Metadata.Hostname != "remote-bad" {
+		t.Errorf("unexpected hosts: %s / %s", a.Metadata.Hostname, b.Metadata.Hostname)
+	}
+
+	// 2. One file + remote SSH
+	sshMock := &mockRemoteSSH{snap: badSnap}
+	a, b, err = resolvePairSnapshotsWith(context.Background(), []string{goodFile}, "ops@staging", "", "explain", true, sshMock, nil)
+	if err != nil {
+		t.Fatalf("unexpected error for file + remote: %v", err)
+	}
+	if a.Metadata.Hostname != "local-good" || b.Metadata.Hostname != "remote-bad" {
+		t.Errorf("unexpected hosts with file + remote: %s / %s", a.Metadata.Hostname, b.Metadata.Hostname)
+	}
+
+	// 3. Target + missing baseline fallback to local capture + remote SSH
+	localCap := &mockLocalCap{snap: goodSnap}
+	missingBaseline := filepath.Join(tmpDir, "nonexistent.ndiff")
+	a, b, err = resolvePairSnapshotsWith(context.Background(), []string{"api.corp:443"}, "ops@staging", missingBaseline, "graph", true, sshMock, localCap)
+	if err != nil {
+		t.Fatalf("unexpected error for target + remote: %v", err)
+	}
+	if a.Metadata.Hostname != "local-good" || b.Metadata.Hostname != "remote-bad" {
+		t.Errorf("unexpected hosts for target + remote: %s / %s", a.Metadata.Hostname, b.Metadata.Hostname)
 	}
 }
