@@ -35,10 +35,11 @@ func (c *LinuxRuleCollector) Collect(ctx context.Context, destIP string) (string
 	}
 
 	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
 			continue
 		}
+		trimmed := strings.Join(fields, " ")
 		allRules = append(allRules, trimmed)
 
 		if matchedRule == "" && parsedIP != nil {

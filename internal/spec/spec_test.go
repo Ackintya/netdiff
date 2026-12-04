@@ -139,7 +139,7 @@ func TestRun_MixedSuiteAndGenerateRoundTrip(t *testing.T) {
 	goodSnap := &model.Snapshot{
 		Target: model.Target{Raw: "api.internal:443", Host: "api.internal", Port: 443},
 		DNS:    &model.DNSReport{Success: true, ARecords: []string{"10.40.8.21"}},
-		Route:  &model.RouteReport{EgressInterface: "tun0", Table: 200, PolicyRule: "lookup 200"},
+		Route:  &model.RouteReport{EgressInterface: "tun0", Table: 200, PolicyRule: "100:\tfrom all to 10.40.0.0/16 lookup 200"},
 		TCP:    &model.TCPReport{Status: model.TCPStatusConnected, LatencyMs: 15},
 		TLS:    &model.TLSReport{HandshakeSuccess: true, Version: "TLS 1.3", DaysUntilExpiry: 90},
 	}
@@ -148,6 +148,9 @@ func TestRun_MixedSuiteAndGenerateRoundTrip(t *testing.T) {
 	sf, err := Parse([]byte(generatedYAML))
 	if err != nil {
 		t.Fatalf("generated YAML failed to round-trip parse: %v\nYAML:\n%s", err, generatedYAML)
+	}
+	if fails := EvaluateSnapshot(sf.Assertions[0], goodSnap); len(fails) != 0 {
+		t.Fatalf("expected generated spec to pass on source snapshot (got %v)", fails)
 	}
 
 	sf.Assertions = append(sf.Assertions, Assertion{
