@@ -28,6 +28,7 @@ assertions:
     tls_min_version: "TLS 1.3"
     tls_min_expiry_days: 14
     firewall_active: false
+    proxy_active: false
 
   - target: db.internal:5432
     tcp_status: connected
@@ -52,6 +53,9 @@ assertions:
 	}
 	if first.FirewallActive == nil || *first.FirewallActive {
 		t.Errorf("expected firewall_active=false, got %v", first.FirewallActive)
+	}
+	if first.ProxyActive == nil || *first.ProxyActive {
+		t.Errorf("expected proxy_active=false, got %v", first.ProxyActive)
 	}
 }
 
@@ -83,12 +87,9 @@ func TestEvaluateSnapshot(t *testing.T) {
 				RTTUs: 18500, // 18.50 ms
 			},
 		},
-		TLS: &model.TLSReport{
-			HandshakeSuccess: true,
-			Version:          "TLS 1.3",
-			DaysUntilExpiry:  60,
-		},
+		TLS:      &model.TLSReport{HandshakeSuccess: true, Version: "TLS 1.3", DaysUntilExpiry: 60},
 		Firewall: &model.FirewallReport{Active: false},
+		Proxy:    &model.ProxyReport{Active: false},
 	}
 
 	passing := Assertion{
@@ -104,6 +105,7 @@ func TestEvaluateSnapshot(t *testing.T) {
 		TLSMinVersion:      "1.3",
 		TLSMinExpiryDays:   30,
 		FirewallActive:     boolPtr(false),
+		ProxyActive:        boolPtr(false),
 	}
 
 	if fails := EvaluateSnapshot(passing, snap); len(fails) != 0 {
@@ -119,11 +121,12 @@ func TestEvaluateSnapshot(t *testing.T) {
 		DNSContains:        "192.168.1.1",
 		TLSMinExpiryDays:   90,
 		FirewallActive:     boolPtr(true),
+		ProxyActive:        boolPtr(true),
 	}
 
 	fails := EvaluateSnapshot(failing, snap)
-	if len(fails) != 7 {
-		t.Errorf("expected 7 violations, got %d: %v", len(fails), fails)
+	if len(fails) != 8 {
+		t.Errorf("expected 8 violations, got %d: %v", len(fails), fails)
 	}
 }
 

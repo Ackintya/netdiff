@@ -616,6 +616,23 @@
       }
     }
 
+    function applyOutcomeBadge(elId, snap) {
+      const el = document.getElementById(elId);
+      if (!el || !snap || !snap.tcp) return;
+      if (snap.tcp.status === 'connected' && snap.tls && snap.tls.handshake_success === false) {
+        el.className = 'status-pill attention';
+        el.innerHTML = `<span class="dot"></span>connected (TLS failed)`;
+        return;
+      }
+      if (snap.tcp.status === 'connected') {
+        el.className = 'status-pill success';
+        el.innerHTML = `<span class="dot"></span>${escapeHtml(snap.tcp.status)} (${snap.tcp.latency_ms || 0}ms)`;
+        return;
+      }
+      el.className = 'status-pill danger';
+      el.innerHTML = `<span class="dot"></span>${escapeHtml(snap.tcp.status)}`;
+    }
+
     function renderDashboard(data) {
       if (!data || !data.comparison) return;
       const comp = data.comparison;
@@ -635,12 +652,8 @@
         ? `${fSnap.route.egress_interface || '-'} · ${fSnap.route.table_name || ('table ' + fSnap.route.table)} · ${fSnap.route.preferred_source || 'auto'}`
         : '-';
 
-      if (wSnap.tcp) {
-        document.getElementById('working-tcp-badge').innerHTML = `<span class="dot"></span>${escapeHtml(wSnap.tcp.status)} (${wSnap.tcp.latency_ms || 0}ms)`;
-      }
-      if (fSnap.tcp) {
-        document.getElementById('failing-tcp-badge').innerHTML = `<span class="dot"></span>${escapeHtml(fSnap.tcp.status)}`;
-      }
+      applyOutcomeBadge('working-tcp-badge', wSnap);
+      applyOutcomeBadge('failing-tcp-badge', fSnap);
 
       if (comp.earliest_divergence) {
         document.getElementById('rc-text').textContent = comp.earliest_divergence;
@@ -667,14 +680,17 @@
         { id: 'Hostname', label: 'Target Hostname', wVal: comp.target.host, fVal: comp.target.host, same: true, relevance: 'LOW' },
         { id: 'DNS', label: 'DNS Resolution', wVal: formatDNS(wSnap.dns), fVal: formatDNS(fSnap.dns), same: formatDNS(wSnap.dns) === formatDNS(fSnap.dns), relevance: 'HIGH' },
         { id: 'Destination IP', label: 'Destination IP', wVal: (wSnap.route && wSnap.route.destination_ip) || comp.target.host, fVal: (fSnap.route && fSnap.route.destination_ip) || comp.target.host, same: ((wSnap.route && wSnap.route.destination_ip) || '') === ((fSnap.route && fSnap.route.destination_ip) || ''), relevance: 'HIGH' },
+        ...(((wSnap.proxy && wSnap.proxy.active) || (fSnap.proxy && fSnap.proxy.active)) ? [{
+          id: 'Proxy', label: 'Proxy Config', wVal: formatProxy(wSnap.proxy), fVal: formatProxy(fSnap.proxy), same: formatProxy(wSnap.proxy) === formatProxy(fSnap.proxy), relevance: 'HIGH'
+        }] : []),
         { id: 'Policy Rule', label: 'Policy Routing (ip rule)', wVal: (wSnap.route && wSnap.route.policy_rule) || 'default (main)', fVal: (fSnap.route && fSnap.route.policy_rule) || 'default (main)', same: ((wSnap.route && wSnap.route.policy_rule) || '') === ((fSnap.route && fSnap.route.policy_rule) || ''), relevance: 'HIGH' },
         { id: 'Route Table', label: 'Routing Table', wVal: wSnap.route ? `table ${wSnap.route.table} (${wSnap.route.table_name || 'main'})` : 'none', fVal: fSnap.route ? `table ${fSnap.route.table} (${fSnap.route.table_name || 'main'})` : 'none', same: Boolean(wSnap.route && fSnap.route && wSnap.route.table === fSnap.route.table), relevance: 'HIGH' },
         { id: 'Route Lookup', label: 'FIB Route Lookup', wVal: formatRouteLookup(wSnap.route), fVal: formatRouteLookup(fSnap.route), same: formatRouteLookup(wSnap.route) === formatRouteLookup(fSnap.route), relevance: 'HIGH' },
         { id: 'Gateway', label: 'Next-Hop Gateway', wVal: (wSnap.route && wSnap.route.gateway) || 'direct on-link', fVal: (fSnap.route && fSnap.route.gateway) || 'direct on-link', same: ((wSnap.route && wSnap.route.gateway) || '') === ((fSnap.route && fSnap.route.gateway) || ''), relevance: 'HIGH' },
         { id: 'Source Address', label: 'Source IP Address', wVal: (wSnap.route && wSnap.route.preferred_source) || 'auto', fVal: (fSnap.route && fSnap.route.preferred_source) || 'auto', same: ((wSnap.route && wSnap.route.preferred_source) || '') === ((fSnap.route && fSnap.route.preferred_source) || ''), relevance: 'MEDIUM' },
-        { id: 'Egress Interface', label: 'Egress Interface', wVal: (wSnap.route && wSnap.route.egress_interface) || 'none', fVal: (fSnap.route && fSnap.route.egress_interface) || 'none', same: ((wSnap.route && wSnap.route.egress_interface) || '') === ((fSnap.route && fSnap.route.egress_interface) || ''), relevance: 'HIGH' },
-        { id: 'Neighbor ARP', label: 'Neighbor ARP / NDP', wVal: formatNeighbor(wSnap.neighbor), fVal: formatNeighbor(fSnap.neighbor), same: ((wSnap.neighbor && wSnap.neighbor.state) || '') === ((fSnap.neighbor && fSnap.neighbor.state) || '') && ((wSnap.neighbor && wSnap.neighbor.mac) || '') === ((fSnap.neighbor && fSnap.neighbor.mac) || ''), relevance: 'HIGH' },
-        { id: 'MTU', label: 'Interface MTU & Link', wVal: (wSnap.interface && wSnap.interface.mtu) ? `${wSnap.interface.mtu} B (${wSnap.interface.oper_state || 'up'})` : '1500 B (up)', fVal: (fSnap.interface && fSnap.interface.mtu) ? `${fSnap.interface.mtu} B (${fSnap.interface.oper_state || 'up'})` : '1500 B (up)', same: ((wSnap.interface && wSnap.interface.mtu) || 1500) === ((fSnap.interface && fSnap.interface.mtu) || 1500) && ((wSnap.interface && wSnap.interface.oper_state) || 'up') === ((fSnap.interface && fSnap.interface.oper_state) || 'up'), relevance: 'HIGH' },
+        { id: 'Egress Interface', label: 'Egress Interface', wVal: (wSnap.route && wSnap.route.egress_interface) || 'none', fVal: (fSnap.route && fSnap.route.egress_interface) || 'none', same: ((wSnap.route && wSnap.route.egress_interface) || '') === ((fSnap.route && fSnap.route.egress_interface) || '') && ((wSnap.interface && wSnap.interface.oper_state) || 'up') === ((fSnap.interface && fSnap.interface.oper_state) || 'up'), relevance: 'HIGH' },
+        { id: 'Neighbor ARP', label: 'Neighbor ARP / NDP', wVal: formatNeighbor(wSnap.neighbor), fVal: formatNeighbor(fSnap.neighbor), same: Boolean(wSnap.neighbor && wSnap.neighbor.present) === Boolean(fSnap.neighbor && fSnap.neighbor.present) && ((wSnap.neighbor && wSnap.neighbor.state) || '') === ((fSnap.neighbor && fSnap.neighbor.state) || '') && ((wSnap.neighbor && wSnap.neighbor.mac) || '') === ((fSnap.neighbor && fSnap.neighbor.mac) || ''), relevance: 'HIGH' },
+        { id: 'MTU', label: 'Interface MTU & Link', wVal: formatIfaceMTU(wSnap.interface), fVal: formatIfaceMTU(fSnap.interface), same: formatIfaceMTU(wSnap.interface) === formatIfaceMTU(fSnap.interface), relevance: 'HIGH' },
         ...(((wSnap.firewall && wSnap.firewall.active) || (fSnap.firewall && fSnap.firewall.active)) ? [{
           id: 'Firewall', label: 'Host Packet Filter', wVal: (wSnap.firewall && wSnap.firewall.active) ? `active (${wSnap.firewall.backend || 'filter'})` : 'inactive', fVal: (fSnap.firewall && fSnap.firewall.active) ? `active (${fSnap.firewall.backend || 'filter'})` : 'inactive', same: Boolean(wSnap.firewall && fSnap.firewall && wSnap.firewall.active === fSnap.firewall.active), relevance: 'HIGH'
         }] : []),
@@ -912,43 +928,134 @@
       } catch (err) { alert('Failed parsing files: ' + err.message); }
     });
 
+    function isSnapshotFailing(s) {
+      if (!s) return false;
+      if (s.dns && !s.dns.success) return true;
+      if (s.route && s.route.success === false) return true;
+      if (s.interface && s.interface.oper_state === 'down') return true;
+      if (s.tcp && s.tcp.status !== 'connected') return true;
+      if (s.tls && s.tls.handshake_success === false) return true;
+      return false;
+    }
+
     function runClientSideDiff(snapA, snapB) {
-      const isAFailing = (snapA.tcp && snapA.tcp.status !== 'connected') || (snapA.dns && !snapA.dns.success);
-      const working = isAFailing ? snapB : snapA;
-      const failing = isAFailing ? snapA : snapB;
+      const aFailing = isSnapshotFailing(snapA) && !isSnapshotFailing(snapB);
+      const working = aFailing ? snapB : snapA;
+      const failing = aFailing ? snapA : snapB;
       const target = working.target || failing.target || { raw: 'unknown:0', host: 'unknown', port: 0, protocol: 'tcp' };
-      let earliest = 'TCP: Handshake timeout on target port';
+      const differences = [];
+
+      if (working.dns && failing.dns && working.dns.success !== failing.dns.success) {
+        differences.push({ category: 'DNS', field: 'resolution_success', working_value: String(working.dns.success), failing_value: failing.dns.error ? `false (${failing.dns.error})` : 'false', relevance: 'HIGH', dependency_node: 'DNS', rationale: 'DNS resolution failed upstream before IP routing occurred.' });
+      }
+      if ((working.proxy && working.proxy.active) !== (failing.proxy && failing.proxy.active)) {
+        differences.push({ category: 'Proxy', field: 'proxy_configuration', working_value: formatProxy(working.proxy), failing_value: formatProxy(failing.proxy), relevance: 'HIGH', dependency_node: 'Proxy', rationale: 'Proxy environment variables diverge and alter connection egress.' });
+      }
+      if (working.route && failing.route && (working.route.policy_rule || '') !== (failing.route.policy_rule || '')) {
+        differences.push({ category: 'Policy', field: 'policy_rule', working_value: working.route.policy_rule || 'lookup main', failing_value: failing.route.policy_rule || 'missing / lookup main', relevance: 'HIGH', dependency_node: 'Policy Rule', rationale: 'Policy routing rules diverge before route table lookup occurs.' });
+      }
+      if (working.route && failing.route && working.route.success !== failing.route.success) {
+        differences.push({ category: 'Route', field: 'route_lookup_success', working_value: String(working.route.success), failing_value: String(failing.route.success), relevance: 'HIGH', dependency_node: 'Route Lookup', rationale: `Route lookup failed on failing host (${failing.route.error || 'network unreachable'}).` });
+      }
+      if (working.route && failing.route && working.route.table !== failing.route.table) {
+        differences.push({ category: 'Route', field: 'routing_table', working_value: `table ${working.route.table}`, failing_value: `table ${failing.route.table}`, relevance: 'HIGH', dependency_node: 'Route Table', rationale: 'Failing host uses a different kernel routing table.' });
+      }
+      if (working.route && failing.route && (working.route.egress_interface || '') !== (failing.route.egress_interface || '') && working.route.egress_interface && failing.route.egress_interface) {
+        differences.push({ category: 'Route', field: 'egress_interface', working_value: working.route.egress_interface, failing_value: failing.route.egress_interface, relevance: 'HIGH', dependency_node: 'Egress Interface', rationale: `Failing environment routes out ${failing.route.egress_interface} instead of ${working.route.egress_interface}.` });
+      }
+      if (working.interface && failing.interface && working.interface.oper_state !== failing.interface.oper_state) {
+        differences.push({ category: 'Interface', field: 'oper_state', working_value: working.interface.oper_state, failing_value: failing.interface.oper_state, relevance: 'HIGH', dependency_node: 'Egress Interface', rationale: `Interface ${failing.interface.name || 'egress'} operational state is ${failing.interface.oper_state} vs ${working.interface.oper_state}.` });
+      }
+      if (failing.neighbor && (!failing.neighbor.present || ['INCOMPLETE', 'FAILED'].includes((failing.neighbor.state || '').toUpperCase()))) {
+        differences.push({ category: 'Neighbor', field: 'arp_state', working_value: formatNeighbor(working.neighbor), failing_value: formatNeighbor(failing.neighbor), relevance: 'HIGH', dependency_node: 'Neighbor ARP', rationale: 'Next-hop ARP/NDP resolution failed; Layer 2 frames cannot reach the gateway.' });
+      }
+      if (failing.firewall && failing.firewall.active && (!working.firewall || !working.firewall.active)) {
+        differences.push({ category: 'Firewall', field: 'filtering_backend', working_value: 'inactive', failing_value: failing.firewall.backend || 'active', relevance: 'HIGH', dependency_node: 'Firewall', rationale: 'Host packet filter is active on failing environment and may silently drop packets.' });
+      }
+      if (working.tcp && failing.tcp && working.tcp.status !== failing.tcp.status) {
+        differences.push({ category: 'TCP', field: 'status', working_value: working.tcp.status, failing_value: failing.tcp.status, relevance: 'HIGH', dependency_node: 'TCP', rationale: `Working environment ${working.tcp.status} while failing encountered ${failing.tcp.status}.` });
+      }
+      if (working.tls && failing.tls && working.tls.handshake_success !== failing.tls.handshake_success) {
+        differences.push({ category: 'TLS', field: 'tls_handshake', working_value: formatTLS(working.tls), failing_value: formatTLS(failing.tls), relevance: 'HIGH', dependency_node: 'TLS Handshake', rationale: failing.tls.error ? `TLS handshake failed: ${failing.tls.error}` : 'TLS handshake failed on failing environment.' });
+      }
+
+      let earliest = '';
       let remCmd = `sudo ip route get ${target.host || ''}`;
       let remVerify = 'ip route show';
       let remReason = 'Restore network path parity with the working environment.';
+      let probeChoice = { probe_name: 'TEST_DIRECT_IP', parameter: (working.route && working.route.destination_ip) || target.host || '', reason: 'Verify baseline IP reachability.' };
 
       if (working.dns && failing.dns && working.dns.success !== failing.dns.success) {
-        earliest = 'DNS: Resolution failed in failing environment';
-        remCmd = `resolvectl query ${target.host}`;
-        remVerify = `dig ${target.host}`;
-        remReason = 'Restore internal DNS server reachability.';
+        earliest = `DNS: ${formatDNS(working.dns)} != failed`;
+        const ns = (working.dns.nameservers && working.dns.nameservers[0]) || '8.8.8.8';
+        remCmd = `sudo resolvectl dns $(ip route show default | awk '{print $5}') ${ns}`;
+        remVerify = `dig @${ns} ${target.host}`;
+        remReason = 'Restore internal DNS resolver reachability.';
+        probeChoice = { probe_name: 'TEST_DNS_WITH_RESOLVER', parameter: ns, reason: 'Query the working host DNS resolver directly.' };
+      } else if ((working.proxy && working.proxy.active) !== (failing.proxy && failing.proxy.active)) {
+        earliest = `Proxy: ${formatProxy(working.proxy)} != ${formatProxy(failing.proxy)}`;
+        remCmd = `unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy`;
+        remVerify = `NO_PROXY=${target.host} curl -I https://${target.raw}`;
+        remReason = 'Bypass rogue proxy environment variables or match working proxy settings.';
+        probeChoice = { probe_name: 'TEST_PROXY_DISABLED', parameter: '', reason: 'Verify direct TCP connection without environment proxy.' };
       } else if (working.route && failing.route && (working.route.policy_rule || '') !== (failing.route.policy_rule || '')) {
-        earliest = `Policy Rule: ${working.route.policy_rule || 'none'} != ${failing.route.policy_rule || 'main'}`;
-        const dest = (failing.route && failing.route.destination_ip) || target.host;
+        earliest = `Policy Rule: ${working.route.policy_rule || 'none'} != ${failing.route.policy_rule || 'default main'}`;
+        const dest = (failing.route && failing.route.destination_ip) || (working.route && working.route.destination_ip) || target.host;
         remCmd = `sudo ip rule add to ${dest}/32 lookup ${working.route.table || 200}`;
         remVerify = `ip rule show | grep ${working.route.table || 200}`;
         remReason = `Directs traffic for ${dest} via table ${working.route.table || 200}.`;
-      } else if (working.route && failing.route && (working.route.egress_interface || '') !== (failing.route.egress_interface || '')) {
-        earliest = `Egress Interface: ${working.route.egress_interface} != ${failing.route.egress_interface}`;
-        remCmd = `sudo ip route add ${target.host} dev ${working.route.egress_interface}`;
-        remVerify = `ip route get ${target.host}`;
-        remReason = `Restores egress routing via ${working.route.egress_interface}.`;
+        probeChoice = { probe_name: 'TEST_TCP_BIND_INTERFACE', parameter: working.route.egress_interface || '', reason: `Bypass policy routing by binding directly to ${working.route.egress_interface || 'egress'}.` };
+      } else if (working.route && failing.route && working.route.success && !failing.route.success) {
+        earliest = `Route Lookup: success != ${formatRouteLookup(failing.route)}`;
+        const dev = working.route.egress_interface || 'eth0';
+        const gwPart = working.route.gateway ? ` via ${working.route.gateway}` : '';
+        remCmd = `sudo ip route add ${working.route.destination_ip || target.host}/32${gwPart} dev ${dev}`;
+        remVerify = `ip route get ${working.route.destination_ip || target.host}`;
+        remReason = `Restores kernel route lookup path via ${dev}.`;
+        probeChoice = { probe_name: 'TEST_INTERFACE_STATE', parameter: dev, reason: `Confirm egress interface ${dev} link state.` };
       } else if (working.interface && failing.interface && working.interface.oper_state !== failing.interface.oper_state) {
-        earliest = `Interface State: ${working.interface.name} (${working.interface.oper_state}) != ${failing.interface.name} (${failing.interface.oper_state})`;
+        earliest = `Egress Interface: ${failing.interface.name || 'iface'} (${working.interface.oper_state}) != (${failing.interface.oper_state})`;
         remCmd = `sudo ip link set dev ${failing.interface.name} up`;
         remVerify = `ip link show dev ${failing.interface.name}`;
         remReason = `Brings up downed interface ${failing.interface.name}.`;
+        probeChoice = { probe_name: 'TEST_INTERFACE_STATE', parameter: failing.interface.name, reason: `Inspect administrative/carrier state of ${failing.interface.name}.` };
+      } else if (working.route && failing.route && (working.route.egress_interface || '') !== (failing.route.egress_interface || '')) {
+        earliest = `Egress Interface: ${working.route.egress_interface} != ${failing.route.egress_interface}`;
+        remCmd = `sudo ip route replace ${working.route.destination_ip || target.host}/32 dev ${working.route.egress_interface}`;
+        remVerify = `ip route get ${working.route.destination_ip || target.host}`;
+        remReason = `Restores egress routing via ${working.route.egress_interface}.`;
+        probeChoice = { probe_name: 'TEST_TCP_BIND_INTERFACE', parameter: working.route.egress_interface, reason: `Verify direct socket bind over ${working.route.egress_interface}.` };
+      } else if (failing.neighbor && (!failing.neighbor.present || ['INCOMPLETE', 'FAILED'].includes((failing.neighbor.state || '').toUpperCase()))) {
+        earliest = `Neighbor ARP: ${formatNeighbor(working.neighbor)} != ${formatNeighbor(failing.neighbor)}`;
+        const neighIP = failing.neighbor.ip || (failing.route && failing.route.gateway) || target.host;
+        const dev = (failing.route && failing.route.egress_interface) || 'eth0';
+        remCmd = (working.neighbor && working.neighbor.mac)
+          ? `sudo ip neigh replace ${neighIP} lladdr ${working.neighbor.mac} dev ${dev} nud reachable`
+          : `sudo ip neigh flush to ${neighIP} dev ${dev} && arping -c 3 -I ${dev} ${neighIP}`;
+        remVerify = `ip neigh show ${neighIP}`;
+        remReason = `Restores Layer 2 neighbor ARP resolution for ${neighIP}.`;
       } else if (failing.firewall && failing.firewall.active && (!working.firewall || !working.firewall.active)) {
-        earliest = 'Firewall: Active packet filter blocking target port';
-        remCmd = `sudo iptables -D OUTPUT -p ${target.protocol} --dport ${target.port} -j DROP`;
-        remVerify = 'sudo iptables -L OUTPUT -n -v';
+        earliest = `Firewall: inactive != active (${failing.firewall.backend || 'iptables'})`;
+        remCmd = `sudo iptables -D OUTPUT -p ${target.protocol || 'tcp'} --dport ${target.port} -j DROP`;
+        remVerify = `sudo iptables -L OUTPUT -n -v | grep ${target.port}`;
         remReason = `Removes blocking filter rule on port ${target.port}.`;
+      } else if (working.tls && failing.tls && working.tls.handshake_success !== failing.tls.handshake_success) {
+        earliest = `TLS Handshake: ${formatTLS(working.tls)} != ${formatTLS(failing.tls)}`;
+        remCmd = failing.tls.error_category === 'untrusted_root'
+          ? 'sudo cp <ca-cert.crt> /usr/local/share/ca-certificates/ && sudo update-ca-certificates'
+          : `openssl s_client -connect ${target.host}:${target.port} -servername ${target.host}`;
+        remVerify = `openssl s_client -connect ${target.host}:${target.port} -servername ${target.host} < /dev/null`;
+        remReason = failing.tls.error || 'Resolve TLS certificate validation or cipher negotiation failure.';
+      } else if (failing.tcp && failing.tcp.status === 'refused') {
+        earliest = 'TCP Refused: path reachable, destination port closed';
+        remCmd = `sudo systemctl status <service-on-${target.port}> || ss -tlnp | grep :${target.port}`;
+        remVerify = `ss -tlnp | grep :${target.port}`;
+        remReason = `Host is reachable on L3/L4, but no daemon is listening on ${target.port}.`;
+      } else if (failing.tcp && failing.tcp.status !== 'connected') {
+        earliest = `TCP: connected != ${failing.tcp.status}`;
       }
+
+      selectedTierId = null;
 
       appData = {
         comparison: {
@@ -957,19 +1064,22 @@
           failing_host: (failing.metadata && failing.metadata.hostname) || 'failing-host',
           working_snapshot: working,
           failing_snapshot: failing,
+          differences,
           earliest_divergence: earliest
         },
         explanation: {
-          summary: earliest,
-          hypotheses: [{ title: earliest, support_level: 'SUPPORTED', rationale: 'Earliest causal divergence identified across host snapshots.' }],
+          summary: (differences[0] && differences[0].rationale) || earliest || 'Network path comparison completed.',
+          hypotheses: differences.filter(d => d.relevance === 'HIGH').map(d => ({ title: `${d.category}: ${d.field}`, support_level: 'strong', rationale: d.rationale })),
           remediation: { immediate_bash: remCmd, verification_cmd: remVerify, explanation: remReason },
-          next_best_probe: { probe_name: 'TEST_DIRECT_IP', parameter: (working.route && working.route.destination_ip) || '', reason: 'Verify baseline IP reachability.' }
+          next_best_probe: probeChoice
         }
       };
       renderDashboard(appData);
     }
 
-    function formatNeighbor(n) { return (!n || !n.ip) ? 'none' : `${n.ip} -> ${n.mac || 'no-mac'} (${n.state || 'REACHABLE'})`; }
+    function formatProxy(p) { return (!p || !p.active) ? 'none' : (p.https_proxy || p.http_proxy || 'active'); }
+    function formatIfaceMTU(i) { return !i ? 'unavailable' : `${i.mtu ? i.mtu + ' B' : 'default'} (${i.oper_state || 'unknown'})`; }
+    function formatNeighbor(n) { return (!n || (!n.ip && !n.state)) ? 'none' : (!n.present ? `${n.ip || 'gateway'} (${n.state || 'INCOMPLETE'})` : `${n.ip} -> ${n.mac || 'no-mac'} (${n.state || 'REACHABLE'})`); }
     function formatTCP(t) { return !t ? 'unknown' : (t.status !== 'connected' ? (t.error ? `${t.status} (${t.error})` : `${t.status}`) : `connected (${t.latency_ms || 0}ms)`); }
     function formatTLS(t) { return !t ? 'not performed' : (!t.handshake_success ? `failed (${t.error || 'unknown'})` : `${t.version || 'TLS'} (${t.cipher_suite || 'cipher'})`); }
     function formatDNS(d) { return !d ? 'none' : (!d.success ? `failed (${d.error || 'unknown'})` : (d.a_records && d.a_records.length > 0 ? d.a_records.join(', ') : 'resolved')); }

@@ -503,6 +503,40 @@ func TestTCPSocketInfoDivergence(t *testing.T) {
 	}
 }
 
+func TestDiffFormatting_OmitsEmptyParentheses(t *testing.T) {
+	good := &model.Snapshot{
+		Target: model.Target{Raw: "auth.corp:443", Host: "auth.corp", Port: 443},
+		DNS:    &model.DNSReport{Success: true, ARecords: []string{"10.1.0.5"}},
+		Neighbor: &model.NeighborReport{
+			IP:      "10.1.0.1",
+			MAC:     "00:11:22:33:44:55",
+			State:   "REACHABLE",
+			Present: true,
+		},
+		TCP: &model.TCPReport{Status: model.TCPStatusConnected},
+		TLS: &model.TLSReport{HandshakeSuccess: true},
+	}
+
+	bad := &model.Snapshot{
+		Target: good.Target,
+		DNS:    &model.DNSReport{Success: false},
+		Neighbor: &model.NeighborReport{
+			IP:      "10.1.0.1",
+			State:   "FAILED",
+			Present: false,
+		},
+		TCP: &model.TCPReport{Status: model.TCPStatusTimeout},
+		TLS: &model.TLSReport{HandshakeSuccess: false},
+	}
+
+	report := Compare(good, bad)
+	for _, d := range report.Differences {
+		if containsSubstr(d.WorkingValue, "()") || containsSubstr(d.FailingValue, "()") || containsSubstr(d.FailingValue, "(mac=)") {
+			t.Errorf("unexpected empty placeholder in diff %s/%s: w=%q f=%q", d.Category, d.Field, d.WorkingValue, d.FailingValue)
+		}
+	}
+}
+
 func containsSubstr(s, sub string) bool {
 	return len(s) >= len(sub) && (s == sub || len(sub) == 0 || (len(s) > 0 && len(sub) > 0 && stringsContains(s, sub)))
 }

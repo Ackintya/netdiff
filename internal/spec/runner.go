@@ -213,6 +213,13 @@ func EvaluateSnapshot(a Assertion, snap *model.Snapshot) []string {
 		}
 	}
 
+	if a.ProxyActive != nil {
+		actualProxy := snap.Proxy != nil && snap.Proxy.Active
+		if actualProxy != *a.ProxyActive {
+			failures = append(failures, fmt.Sprintf("proxy_active: want %v, got %v", *a.ProxyActive, actualProxy))
+		}
+	}
+
 	return failures
 }
 

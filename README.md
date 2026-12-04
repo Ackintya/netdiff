@@ -93,7 +93,7 @@ NetDiff evaluates divergence in causal kernel order—$\text{Hostname} \rightarr
 | `netdiff ask <good> <bad> "<question>"` | Ask conversational debugging questions grounded in snapshot evidence |
 | `netdiff fix <target> [--dry-run\|--apply] [--remote host]` | Guarded remediation with canary probe & rollback protection |
 | `netdiff watch <target> [--interval 30s] [--once]` | Continuous baseline drift check |
-| `netdiff test [spec.yaml] [--generate target]` | Run declarative network assertions or generate `netdiff.yaml` |
+| `netdiff test [spec.yaml] [--generate target] [--remote host]` | Run declarative network assertions or generate `netdiff.yaml` |
 | `netdiff report <good> <bad> [--remote host] [-o file]` | Export Markdown, HTML, or SVG report |
 | `netdiff ui <good> <bad> [--remote host] [-p 8080]` | Launch local web explorer |
 | `netdiff auth [key]` / `netdiff config` | Manage optional Gemini API credentials |

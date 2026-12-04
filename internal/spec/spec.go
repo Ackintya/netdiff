@@ -30,6 +30,7 @@ type Assertion struct {
 	TLSMinVersion      string `json:"tls_min_version,omitempty"`
 	TLSMinExpiryDays   int    `json:"tls_min_expiry_days,omitempty"`
 	FirewallActive     *bool  `json:"firewall_active,omitempty"`
+	ProxyActive        *bool  `json:"proxy_active,omitempty"`
 }
 
 // Parse loads an assertion spec from YAML or JSON bytes without external dependencies.
@@ -180,6 +181,12 @@ func applyYAMLField(a *Assertion, kv string, lineNum int) error {
 			return fmt.Errorf("line %d: invalid boolean for firewall_active: %q", lineNum, val)
 		}
 		a.FirewallActive = &b
+	case "proxy_active":
+		b, err := strconv.ParseBool(val)
+		if err != nil {
+			return fmt.Errorf("line %d: invalid boolean for proxy_active: %q", lineNum, val)
+		}
+		a.ProxyActive = &b
 	default:
 		return fmt.Errorf("line %d: unknown assertion key %q", lineNum, key)
 	}
@@ -278,6 +285,10 @@ func GenerateFromSnapshot(snap *model.Snapshot, name string) string {
 		if snap.TLS.DaysUntilExpiry > 0 {
 			sb.WriteString("    tls_min_expiry_days: 14\n")
 		}
+	}
+
+	if snap.Proxy != nil && snap.Proxy.Active {
+		sb.WriteString("    proxy_active: true\n")
 	}
 
 	return sb.String()

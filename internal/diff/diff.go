@@ -145,11 +145,15 @@ func diffDNS(w, f *model.DNSReport) []model.Difference {
 	}
 
 	if w.Success != f.Success {
+		fVal := fmt.Sprintf("%v", f.Success)
+		if strings.TrimSpace(f.Error) != "" {
+			fVal = fmt.Sprintf("%v (%s)", f.Success, f.Error)
+		}
 		diffs = append(diffs, model.Difference{
 			Category:       "DNS",
 			Field:          "resolution_success",
 			WorkingValue:   fmt.Sprintf("%v", w.Success),
-			FailingValue:   fmt.Sprintf("%v (%s)", f.Success, f.Error),
+			FailingValue:   fVal,
 			Relevance:      model.RelevanceHigh,
 			DependencyNode: "DNS",
 			Rationale:      "DNS resolution failed in the failing environment before routing could occur.",
@@ -414,8 +418,8 @@ func diffNeighbor(w, f *model.NeighborReport) []model.Difference {
 		diffs = append(diffs, model.Difference{
 			Category:       "Neighbor",
 			Field:          "arp_resolution",
-			WorkingValue:   fmt.Sprintf("present=%t (mac=%s)", w.Present, w.MAC),
-			FailingValue:   fmt.Sprintf("present=%t (mac=%s)", f.Present, f.MAC),
+			WorkingValue:   formatNeighborPresence(w),
+			FailingValue:   formatNeighborPresence(f),
 			Relevance:      model.RelevanceHigh,
 			DependencyNode: "Neighbor ARP",
 			Rationale:      "Next-hop Layer 2 neighbor entry presence differs.",
@@ -483,7 +487,11 @@ func evaluateRelevance(diffs []model.Difference, working, failing *model.Snapsho
 			(strings.EqualFold(failing.Neighbor.State, "INCOMPLETE") || strings.EqualFold(failing.Neighbor.State, "FAILED") || !failing.Neighbor.Present) &&
 			d.Category == "Neighbor" {
 			d.Relevance = model.RelevanceHigh
-			d.Rationale = fmt.Sprintf("Next-hop ARP/neighbor resolution failed on failing host (state: %s, MAC: %q). Packets cannot be encapsulated at Layer 2.", failing.Neighbor.State, failing.Neighbor.MAC)
+			if strings.TrimSpace(failing.Neighbor.MAC) != "" {
+				d.Rationale = fmt.Sprintf("Next-hop ARP/neighbor resolution failed on failing host (state: %s, MAC: %q). Packets cannot be encapsulated at Layer 2.", failing.Neighbor.State, failing.Neighbor.MAC)
+			} else {
+				d.Rationale = fmt.Sprintf("Next-hop ARP/neighbor resolution failed on failing host (state: %s). Packets cannot be encapsulated at Layer 2.", failing.Neighbor.State)
+			}
 		}
 	}
 
@@ -521,6 +529,32 @@ func generateSummary(r *model.ComparisonReport) string {
 
 	primary := highPathDiffs[0]
 	return fmt.Sprintf("Primary divergence detected in: %s. %s", strings.Join(highNames, ", "), primary.Rationale)
+}
+
+func formatNeighborPresence(n *model.NeighborReport) string {
+	if !n.Present {
+		return "present=false"
+	}
+	if strings.TrimSpace(n.MAC) != "" {
+		return fmt.Sprintf("present=true (mac=%s)", n.MAC)
+	}
+	return "present=true"
+}
+
+func formatTLSDiffValue(t *model.TLSReport) string {
+	if t == nil {
+		return "not_performed"
+	}
+	if t.HandshakeSuccess {
+		if strings.TrimSpace(t.Version) != "" {
+			return fmt.Sprintf("success (%s)", t.Version)
+		}
+		return "success"
+	}
+	if strings.TrimSpace(t.Error) != "" {
+		return fmt.Sprintf("failed (%s)", t.Error)
+	}
+	return "failed"
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -570,7 +604,7 @@ func diffTLS(w, f *model.TLSReport) []model.Difference {
 		diffs = append(diffs, model.Difference{
 			Category:       "TLS",
 			Field:          "tls_handshake",
-			WorkingValue:   fmt.Sprintf("success (%s)", w.Version),
+			WorkingValue:   formatTLSDiffValue(w),
 			FailingValue:   "not_performed",
 			Relevance:      model.RelevanceHigh,
 			DependencyNode: "TLS Handshake",
@@ -584,14 +618,8 @@ func diffTLS(w, f *model.TLSReport) []model.Difference {
 	}
 
 	if w.HandshakeSuccess != f.HandshakeSuccess {
-		wVal := fmt.Sprintf("success (%s)", w.Version)
-		if !w.HandshakeSuccess {
-			wVal = fmt.Sprintf("failed (%s)", w.Error)
-		}
-		fVal := fmt.Sprintf("success (%s)", f.Version)
-		if !f.HandshakeSuccess {
-			fVal = fmt.Sprintf("failed (%s)", f.Error)
-		}
+		wVal := formatTLSDiffValue(w)
+		fVal := formatTLSDiffValue(f)
 
 		rationale := "TLS handshake succeeded on working environment but failed on failing environment."
 		if f.ErrorCategory == "untrusted_root" {

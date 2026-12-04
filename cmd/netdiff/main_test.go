@@ -230,3 +230,23 @@ func TestResolvePairSnapshotsWith_RemoteAndFiles(t *testing.T) {
 		t.Errorf("unexpected hosts for target + remote: %s / %s", a.Metadata.Hostname, b.Metadata.Hostname)
 	}
 }
+
+func TestRemoteCaptureEngine_SpecAdapter(t *testing.T) {
+	expected := &model.Snapshot{
+		SchemaVersion: "ndiff/v1",
+		Metadata:      model.SnapshotMetadata{Hostname: "staging-01"},
+		Target:        model.Target{Raw: "api.corp:443", Host: "api.corp", Port: 443},
+	}
+	eng := &remoteCaptureEngine{
+		client:  &mockRemoteSSH{snap: expected},
+		sshSpec: "ops@staging-01",
+	}
+
+	got, err := eng.Capture(context.Background(), expected.Target)
+	if err != nil {
+		t.Fatalf("unexpected remoteCaptureEngine error: %v", err)
+	}
+	if got.Metadata.Hostname != "staging-01" {
+		t.Errorf("expected hostname staging-01, got %q", got.Metadata.Hostname)
+	}
+}

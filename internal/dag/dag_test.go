@@ -201,3 +201,37 @@ func TestDAGEarliestDivergenceTLS(t *testing.T) {
 		t.Fatalf("expected earliest divergence to be %s, got %s", NodeTLS, d.EarliestDivergence.Type)
 	}
 }
+
+func TestDAGEarliestDivergenceFirewallAndProxy(t *testing.T) {
+	goodFW := &model.Snapshot{
+		Target:   model.Target{Host: "api.corp", Port: 8443},
+		Route:    &model.RouteReport{DestinationIP: "10.0.0.2", Table: 254, TableName: "main", EgressInterface: "eth0", Success: true},
+		Firewall: &model.FirewallReport{Backend: "iptables", Active: false},
+		TCP:      &model.TCPReport{Status: model.TCPStatusConnected},
+	}
+	badFW := &model.Snapshot{
+		Target:   goodFW.Target,
+		Route:    &model.RouteReport{DestinationIP: "10.0.0.2", Table: 254, TableName: "main", EgressInterface: "eth0", Success: true},
+		Firewall: &model.FirewallReport{Backend: "iptables", Active: true},
+		TCP:      &model.TCPReport{Status: model.TCPStatusTimeout},
+	}
+	dFW := BuildDAG(goodFW, badFW)
+	if dFW == nil || dFW.EarliestDivergence == nil || dFW.EarliestDivergence.Type != NodeFirewall {
+		t.Fatalf("expected Firewall earliest divergence, got %+v", dFW.EarliestDivergence)
+	}
+
+	goodProxy := &model.Snapshot{
+		Target: model.Target{Host: "api.corp", Port: 443},
+		Proxy:  &model.ProxyReport{Active: false},
+		TCP:    &model.TCPReport{Status: model.TCPStatusConnected},
+	}
+	badProxy := &model.Snapshot{
+		Target: model.Target{Host: "api.corp", Port: 443},
+		Proxy:  &model.ProxyReport{Active: true, HTTPSProxy: "http://proxy.bad:3128"},
+		TCP:    &model.TCPReport{Status: model.TCPStatusRefused},
+	}
+	dProxy := BuildDAG(goodProxy, badProxy)
+	if dProxy == nil || dProxy.EarliestDivergence == nil || dProxy.EarliestDivergence.Type != NodeProxy {
+		t.Fatalf("expected Proxy earliest divergence, got %+v", dProxy.EarliestDivergence)
+	}
+}

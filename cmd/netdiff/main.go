@@ -80,6 +80,8 @@ Flags for 'compare':
   --remote <host>         Capture second snapshot remotely via SSH
   --export, -o <file>     Export visual graph to file (.svg vector or .html)
   -b, --baseline <file>   Use custom baseline snapshot
+  --ai                    Force Gemini AI reasoning synthesis layer
+  --no-ai                 Disable Gemini AI reasoning
 
 Flags for 'graph':
   --export, -o <file>     Export visual graph to file (.svg vector or .html)
@@ -123,7 +125,8 @@ Flags for 'test':
   --generate <target|file> Generate starter netdiff.yaml assertions from live target or .ndiff snapshot
   -o, --output <file>      Write generated assertion spec to file (when using --generate)
   -j, --json               Output structured JSON test suite results
-  --timeout <dur>          Per-target assertion capture timeout (default: 10s)
+  --remote <host>          Execute live assertions or --generate capture remotely via SSH
+  --timeout <dur>          Per-target assertion capture timeout (default: 10s, or 25s with --remote)
 
 Flags for 'report':
   -o, --output <file>     Output report to file instead of stdout (.md, .html, or .svg)
@@ -162,6 +165,7 @@ Examples:
   netdiff watch api.internal.corp:443 --interval 15s
   netdiff test --generate api.internal.corp:443 -o netdiff.yaml
   netdiff test netdiff.yaml
+  netdiff test netdiff.yaml --remote deploy@staging
   netdiff report host-a.ndiff host-b.ndiff -o incident.html
   netdiff ui host-a.ndiff host-b.ndiff -p 8080
   netdiff probe TEST_INTERFACE_STATE eth0
@@ -587,6 +591,8 @@ func runCompare(args []string) {
 	remoteHost := fs.String("remote", "", "Capture second snapshot remotely via SSH (e.g. user@staging)")
 	baselineFile := fs.String("b", "", "Custom baseline snapshot")
 	fs.StringVar(baselineFile, "baseline", "", "Custom baseline snapshot")
+	aiFlag := fs.Bool("ai", false, "Force Gemini AI reasoning synthesis layer")
+	noAIFlag := fs.Bool("no-ai", false, "Disable Gemini AI reasoning and use local deterministic engine")
 
 	args = reorderArgs(args)
 	if err := fs.Parse(args); err != nil {
@@ -601,7 +607,14 @@ func runCompare(args []string) {
 
 	comparison := diff.Compare(snapA, snapB)
 	reasoner := ai.NewReasoner()
-	explanation, _ := reasoner.Explain(context.Background(), comparison, false)
+	useAI := false
+	if *exportFile != "" || *graphFlag {
+		useAI = shouldEnableAI(*aiFlag, *noAIFlag, reasoner)
+	}
+	explanation, expErr := reasoner.Explain(context.Background(), comparison, useAI)
+	if expErr != nil && !*asJSON {
+		fmt.Fprintf(os.Stderr, "Warning: reasoning fallback used (%v)\n", expErr)
+	}
 
 	if *exportFile != "" {
 		handleExport(*exportFile, comparison, explanation)
@@ -644,7 +657,11 @@ func runGraph(args []string) {
 	comparison := diff.Compare(snapA, snapB)
 	reasoner := ai.NewReasoner()
 	useAI := shouldEnableAI(*aiFlag, *noAIFlag, reasoner)
-	explanation, _ := reasoner.Explain(context.Background(), comparison, useAI)
+	explanation, expErr := reasoner.Explain(context.Background(), comparison, useAI)
+	if expErr != nil {
+		fmt.Fprintf(os.Stderr, "Error generating graph explanation: %v\n", expErr)
+		os.Exit(1)
+	}
 
 	if *exportFile != "" {
 		handleExport(*exportFile, comparison, explanation)
@@ -1218,7 +1235,11 @@ func runReport(args []string) {
 	comparison := diff.Compare(snapA, snapB)
 	reasoner := ai.NewReasoner()
 	useAI := shouldEnableAI(*aiFlag, *noAIFlag, reasoner)
-	explanation, _ := reasoner.Explain(context.Background(), comparison, useAI)
+	explanation, expErr := reasoner.Explain(context.Background(), comparison, useAI)
+	if expErr != nil {
+		fmt.Fprintf(os.Stderr, "Error synthesizing report explanation: %v\n", expErr)
+		os.Exit(1)
+	}
 
 	isHTML := *htmlFlag
 	isSVG := false
@@ -1280,12 +1301,34 @@ func runUI(args []string) {
 
 	comparison := diff.Compare(snapA, snapB)
 	reasoner := ai.NewReasoner()
-	explanation, _ := reasoner.Explain(context.Background(), comparison, *aiFlag)
+	explanation, expErr := reasoner.Explain(context.Background(), comparison, *aiFlag)
+	if expErr != nil {
+		fmt.Fprintf(os.Stderr, "Warning: reasoning fallback used (%v)\n", expErr)
+	}
 
 	if err := ui.StartServer(comparison, explanation, *port, !*noBrowser); err != nil {
 		fmt.Fprintf(os.Stderr, "UI server error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+type remoteCaptureEngine struct {
+	client  remote.SSHClient
+	sshSpec string
+}
+
+func (r *remoteCaptureEngine) Capture(ctx context.Context, tgt model.Target) (*model.Snapshot, error) {
+	return r.client.CaptureSnapshot(ctx, r.sshSpec, tgt.Raw)
+}
+
+func buildSpecEngine(remoteHost string) spec.CaptureEngine {
+	if strings.TrimSpace(remoteHost) != "" {
+		return &remoteCaptureEngine{
+			client:  remote.NewClient(),
+			sshSpec: remoteHost,
+		}
+	}
+	return probe.NewEngine()
 }
 
 func runTest(args []string) {
@@ -1295,6 +1338,7 @@ func runTest(args []string) {
 	fs.StringVar(outputFile, "output", "", "Output path for generated assertion spec")
 	asJSON := fs.Bool("j", false, "Output test results as JSON")
 	fs.BoolVar(asJSON, "json", false, "Output test results as JSON")
+	remoteHost := fs.String("remote", "", "Execute capture remotely via SSH (e.g. user@staging)")
 	timeout := fs.Duration("timeout", 10*time.Second, "Per-target capture timeout")
 
 	args = reorderArgs(args)
@@ -1302,10 +1346,22 @@ func runTest(args []string) {
 		os.Exit(1)
 	}
 
+	timeoutSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "timeout" {
+			timeoutSet = true
+		}
+	})
+	if *remoteHost != "" && !timeoutSet {
+		*timeout = 25 * time.Second
+	}
+
+	captureEngine := buildSpecEngine(*remoteHost)
+
 	if *generateFrom != "" {
 		var snap *model.Snapshot
 		var err error
-		if _, statErr := os.Stat(*generateFrom); statErr == nil {
+		if _, statErr := os.Stat(*generateFrom); statErr == nil && *remoteHost == "" {
 			snap, err = snapshot.Load(*generateFrom)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error loading snapshot %s: %v\n", *generateFrom, err)
@@ -1319,7 +1375,7 @@ func runTest(args []string) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 			defer cancel()
-			snap, err = probe.NewEngine().Capture(ctx, tgt)
+			snap, err = captureEngine.Capture(ctx, tgt)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error capturing %s: %v\n", tgt.Raw, err)
 				os.Exit(1)
@@ -1371,10 +1427,14 @@ func runTest(args []string) {
 
 	if !*asJSON {
 		fmt.Printf("\n%s%s=== NetDiff Network Assertion Runner ===%s\n", printer.ColorBold, printer.ColorCyan, printer.ColorReset)
-		fmt.Printf("Running %d assertion(s) from %s...\n\n", len(sf.Assertions), specPath)
+		if *remoteHost != "" {
+			fmt.Printf("Running %d assertion(s) from %s via SSH (%s)...\n\n", len(sf.Assertions), specPath, *remoteHost)
+		} else {
+			fmt.Printf("Running %d assertion(s) from %s...\n\n", len(sf.Assertions), specPath)
+		}
 	}
 
-	suite := spec.Run(context.Background(), sf, probe.NewEngine(), *timeout)
+	suite := spec.Run(context.Background(), sf, captureEngine, *timeout)
 
 	if *asJSON {
 		enc := json.NewEncoder(os.Stdout)

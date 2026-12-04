@@ -19,6 +19,8 @@ const (
 	NodeSourceAddress   NodeType = "Source Address"
 	NodeEgressInterface NodeType = "Egress Interface"
 	NodeMTU             NodeType = "MTU"
+	NodeFirewall        NodeType = "Firewall"
+	NodeProxy           NodeType = "Proxy"
 	NodeNeighbor        NodeType = "Neighbor ARP"
 	NodeTCP             NodeType = "TCP Connection"
 	NodeTLS             NodeType = "TLS Handshake"
@@ -173,16 +175,53 @@ func BuildDAG(working, failing *model.Snapshot) *DAG {
 	// Connect chain
 	nHostname.Children = []*Node{nDNS}
 	nDNS.Children = []*Node{nDest}
-	nDest.Children = []*Node{nRule}
+
+	d.Root = nHostname
+	d.Nodes = []*Node{nHostname, nDNS, nDest}
+
+	// Optional Proxy (if active on either host)
+	if (working.Proxy != nil && working.Proxy.Active) || (failing.Proxy != nil && failing.Proxy.Active) {
+		wProxy := formatProxy(working.Proxy)
+		fProxy := formatProxy(failing.Proxy)
+		nProxy := &Node{
+			Type:        NodeProxy,
+			WorkingVal:  wProxy,
+			FailingVal:  fProxy,
+			IsDivergent: wProxy != fProxy,
+		}
+		nDest.Children = []*Node{nProxy}
+		nProxy.Children = []*Node{nRule}
+		d.Nodes = append(d.Nodes, nProxy)
+	} else {
+		nDest.Children = []*Node{nRule}
+	}
+
 	nRule.Children = []*Node{nTable}
 	nTable.Children = []*Node{nLookup}
 	nLookup.Children = []*Node{nGw, nSrc, nIface}
 	nIface.Children = []*Node{nNeigh}
 	nNeigh.Children = []*Node{nMTU}
-	nMTU.Children = []*Node{nTCP}
 
-	d.Root = nHostname
-	d.Nodes = []*Node{nHostname, nDNS, nDest, nRule, nTable, nLookup, nGw, nSrc, nIface, nNeigh, nMTU, nTCP}
+	d.Nodes = append(d.Nodes, nRule, nTable, nLookup, nGw, nSrc, nIface, nNeigh, nMTU)
+
+	// Optional Firewall (if active on either host)
+	if (working.Firewall != nil && working.Firewall.Active) || (failing.Firewall != nil && failing.Firewall.Active) {
+		wFw := formatFirewall(working.Firewall)
+		fFw := formatFirewall(failing.Firewall)
+		nFw := &Node{
+			Type:        NodeFirewall,
+			WorkingVal:  wFw,
+			FailingVal:  fFw,
+			IsDivergent: wFw != fFw,
+		}
+		nMTU.Children = []*Node{nFw}
+		nFw.Children = []*Node{nTCP}
+		d.Nodes = append(d.Nodes, nFw)
+	} else {
+		nMTU.Children = []*Node{nTCP}
+	}
+
+	d.Nodes = append(d.Nodes, nTCP)
 
 	// 12. Optional TLS Handshake (for TLS-enabled targets)
 	if working.Target.IsTLS() || (working.TLS != nil || failing.TLS != nil) {
@@ -271,10 +310,37 @@ func formatIface(r *model.RouteReport, i *model.InterfaceReport) string {
 	if r != nil && r.EgressInterface != "" {
 		name = r.EgressInterface
 	}
+	base := name
 	if i != nil && i.Role != "" {
-		return fmt.Sprintf("%s (%s)", name, i.Role)
+		base = fmt.Sprintf("%s (%s)", name, i.Role)
 	}
-	return name
+	if i != nil && strings.EqualFold(i.OperState, "down") {
+		return base + " [down]"
+	}
+	return base
+}
+
+func formatFirewall(fw *model.FirewallReport) string {
+	if fw == nil || !fw.Active {
+		return "inactive"
+	}
+	if strings.TrimSpace(fw.Backend) != "" {
+		return fmt.Sprintf("active (%s)", fw.Backend)
+	}
+	return "active"
+}
+
+func formatProxy(p *model.ProxyReport) string {
+	if p == nil || !p.Active {
+		return "none"
+	}
+	if strings.TrimSpace(p.HTTPSProxy) != "" {
+		return p.HTTPSProxy
+	}
+	if strings.TrimSpace(p.HTTPProxy) != "" {
+		return p.HTTPProxy
+	}
+	return "active"
 }
 
 func formatMTU(i *model.InterfaceReport) string {
@@ -331,10 +397,16 @@ func formatTLS(t *model.TLSReport) string {
 		return "none"
 	}
 	if !t.HandshakeSuccess {
-		if t.ErrorCategory != "" {
+		if t.ErrorCategory != "" && strings.TrimSpace(t.Error) != "" {
 			return fmt.Sprintf("failed (%s: %s)", t.ErrorCategory, t.Error)
 		}
-		return fmt.Sprintf("failed (%s)", t.Error)
+		if t.ErrorCategory != "" {
+			return fmt.Sprintf("failed (%s)", t.ErrorCategory)
+		}
+		if strings.TrimSpace(t.Error) != "" {
+			return fmt.Sprintf("failed (%s)", t.Error)
+		}
+		return "failed"
 	}
 	cert := ""
 	if t.Subject != "" {
